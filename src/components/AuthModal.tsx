@@ -1,0 +1,289 @@
+import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff, Lock, Mail, User, UserPlus, X } from 'lucide-react';
+import {
+  loginLocalAccount,
+  registerLocalAccount,
+  type LocalUser,
+} from '../auth/localAuth';
+
+export type AuthTab = 'login' | 'register';
+
+interface AuthModalProps {
+  open: boolean;
+  initialTab: AuthTab;
+  onClose: () => void;
+  onAuthSuccess: (user: LocalUser, isNewAccount: boolean) => void;
+}
+
+export const AuthModal: React.FC<AuthModalProps> = ({
+  open,
+  initialTab,
+  onClose,
+  onAuthSuccess,
+}) => {
+  const [tab, setTab] = useState<AuthTab>(initialTab);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setError('');
+      setPassword('');
+      setConfirmPassword('');
+      setShowPassword(false);
+    }
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      if (tab === 'login') {
+        const res = await loginLocalAccount({ email, password });
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        onAuthSuccess(res.user, false);
+        onClose();
+      } else {
+        const res = await registerLocalAccount({
+          name,
+          email,
+          password,
+          confirmPassword,
+        });
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        onAuthSuccess(res.user, true);
+        onClose();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 select-none"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[390px] bg-[#222831] border border-[#475569] rounded-[4px] shadow-2xl overflow-hidden text-[#E6EAF0]">
+        {/* Header */}
+        <div className="flex items-center justify-between px-4 py-3 bg-[#1B2129] border-b border-[#334155]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-[2px] bg-gradient-to-b from-[#0EA5E9] to-[#0369A1] flex items-center justify-center text-white font-bold text-sm border border-[#075985]">
+              D
+            </div>
+            <div>
+              <h2 className="text-[13.5px] font-semibold leading-tight text-white">
+                DraftLine CAD Account
+              </h2>
+              <p className="text-[10.5px] text-[#94A3B8]">
+                Local account &amp; saved drawings on this device
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Tabs */}
+        <div className="grid grid-cols-2 bg-[#2B333E] border-b border-[#3B4656]">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('login');
+              setError('');
+            }}
+            className={`py-2.5 text-[12px] font-medium flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+              tab === 'login'
+                ? 'bg-[#222831] text-white border-[#0EA5E9]'
+                : 'text-[#94A3B8] border-transparent hover:text-[#E2E8F0]'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Login</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('register');
+              setError('');
+            }}
+            className={`py-2.5 text-[12px] font-medium flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+              tab === 'register'
+                ? 'bg-[#222831] text-white border-[#0EA5E9]'
+                : 'text-[#94A3B8] border-transparent hover:text-[#E2E8F0]'
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Register</span>
+          </button>
+        </div>
+
+        {/* Form */}
+        <form onSubmit={handleSubmit} className="p-4 flex flex-col gap-3">
+          {tab === 'register' && (
+            <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
+              <span>Full Name</span>
+              <div className="flex items-center gap-2 bg-[#161B22] border border-[#3B4656] focus-within:border-[#0EA5E9] rounded-[2px] px-2.5 py-2">
+                <User className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Enter your name"
+                  maxLength={60}
+                  autoComplete="name"
+                  required
+                  className="flex-1 bg-transparent text-[12.5px] text-white placeholder-[#64748B] focus:outline-none select-text"
+                />
+              </div>
+            </label>
+          )}
+
+          <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
+            <span>Email Address</span>
+            <div className="flex items-center gap-2 bg-[#161B22] border border-[#3B4656] focus-within:border-[#0EA5E9] rounded-[2px] px-2.5 py-2">
+              <Mail className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                autoComplete="email"
+                required
+                className="flex-1 bg-transparent text-[12.5px] text-white placeholder-[#64748B] focus:outline-none select-text"
+              />
+            </div>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
+            <span>Password</span>
+            <div className="flex items-center gap-2 bg-[#161B22] border border-[#3B4656] focus-within:border-[#0EA5E9] rounded-[2px] px-2.5 py-2">
+              <Lock className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={tab === 'register' ? 'At least 6 characters' : 'Enter your password'}
+                autoComplete={tab === 'register' ? 'new-password' : 'current-password'}
+                required
+                className="flex-1 bg-transparent text-[12.5px] text-white placeholder-[#64748B] focus:outline-none select-text"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="text-[#94A3B8] hover:text-white cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </label>
+
+          {tab === 'register' && (
+            <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
+              <span>Confirm Password</span>
+              <div className="flex items-center gap-2 bg-[#161B22] border border-[#3B4656] focus-within:border-[#0EA5E9] rounded-[2px] px-2.5 py-2">
+                <Lock className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  autoComplete="new-password"
+                  required
+                  className="flex-1 bg-transparent text-[12.5px] text-white placeholder-[#64748B] focus:outline-none select-text"
+                />
+              </div>
+            </label>
+          )}
+
+          {error && (
+            <div className="px-2.5 py-2 rounded-[2px] bg-[#7F1D1D]/60 border border-[#EF4444]/60 text-[11.5px] text-[#FECACA]">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="mt-1 py-2 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-60 text-white text-[12.5px] font-semibold transition-colors cursor-pointer"
+          >
+            {busy
+              ? 'Please wait...'
+              : tab === 'login'
+                ? 'Login'
+                : 'Create Account'}
+          </button>
+
+          <p className="text-[11px] text-center text-[#94A3B8] pt-1">
+            {tab === 'login' ? (
+              <>
+                New here?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('register');
+                    setError('');
+                  }}
+                  className="text-[#38BDF8] hover:underline font-medium cursor-pointer"
+                >
+                  Create an account
+                </button>
+              </>
+            ) : (
+              <>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('login');
+                    setError('');
+                  }}
+                  className="text-[#38BDF8] hover:underline font-medium cursor-pointer"
+                >
+                  Login here
+                </button>
+              </>
+            )}
+          </p>
+
+          <p className="text-[10px] text-center text-[#64748B] border-t border-[#334155] pt-2">
+            Passwords are hashed with PBKDF2-SHA256 and stored only in this browser.
+          </p>
+        </form>
+      </div>
+    </div>
+  );
+};

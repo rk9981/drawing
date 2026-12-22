@@ -1,0 +1,1215 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { exportToDXF, exportToSVG, importFromDXF, triggerDownload } from './cad/dxf';
+import { arrayEntitiesRect, createId, explodeEntity, joinLinesToPolyline, parseCoordinateInput, translateEntity } from './cad/geometry';
+import { createHistory, pushHistory, redoHistory, undoHistory, type HistoryState } from './cad/history';
+import { CAD_TEMPLATES, buildBlankTemplate } from './cad/templates';
+import type {
+  BlockId,
+  CadDocument,
+  CadEntity,
+  CadLayer,
+  CommandLogEntry,
+  CommandOption,
+  DraftingSettings,
+  DrawingUnit,
+  LineEntity,
+  Point2D,
+  ToolId,
+} from './cad/types';
+import {
+  getActiveLocalUser,
+  getUserDocStorageKey,
+  logoutLocalAccount,
+  type LocalUser,
+} from './auth/localAuth';
+import { AuthModal, type AuthTab } from './components/AuthModal';
+import { CadCanvas, type CadCanvasHandle } from './components/CadCanvas';
+import { CommandBar } from './components/CommandBar';
+import { RightInspector, type InspectorTab } from './components/RightInspector';
+import { TopRibbon } from './components/TopRibbon';
+
+const DIM_STYLE_KEY = 'draftline_cad_dimstyle_v1';
+
+const DEFAULT_DIM_STYLE: DraftingSettings['dimStyle'] = {
+  fontFamily: 'IBM Plex Mono',
+  fontSizePx: 13,
+  fontWeight: 'bold',
+  precision: 2,
+  showUnit: false,
+  arrowStyle: 'arrow',
+  arrowSize: 9,
+  textColor: '',
+  lineColor: '',
+  showBox: true,
+  extOffset: 2,
+  extExtend: 4,
+};
+
+function loadSavedDimStyle(): DraftingSettings['dimStyle'] {
+  try {
+    const raw = localStorage.getItem(DIM_STYLE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DraftingSettings['dimStyle']>;
+      if (parsed && typeof parsed === 'object') {
+        return { ...DEFAULT_DIM_STYLE, ...parsed };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_DIM_STYLE };
+}
+
+const DEFAULT_SETTINGS: DraftingSettings = {
+  showGrid: true,
+  gridSnap: false,
+  ortho: false,
+  polar: true,
+  osnap: true,
+  showLineWeight: true,
+  dynamicInput: false,
+  autoDimension: false,
+  dimClickMode: '2point',
+  dimStyle: loadSavedDimStyle(),
+  paperLight: false,
+  osnapModes: {
+    endpoint: true,
+    midpoint: true,
+    center: true,
+    quadrant: true,
+    intersection: true,
+    perpendicular: true,
+  },
+  polarAngleDeg: 45,
+  polygonSides: 6,
+  offsetDistance: 20,
+  filletRadius: 10,
+  chamferDistance: 10,
+  arrayRows: 2,
+  arrayCols: 3,
+  arraySpacingX: 80,
+  arraySpacingY: 80,
+  textHeight: 16,
+  hatchPattern: 'ansi31',
+  hatchSpacing: 8,
+};
+
+function loadDocumentForUser(user: LocalUser | null): CadDocument {
+  try {
+    const raw = localStorage.getItem(getUserDocStorageKey(user));
+    if (raw) {
+      const parsed = JSON.parse(raw) as CadDocument;
+      if (parsed && Array.isArray(parsed.entities) && Array.isArray(parsed.layers) && parsed.layers.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback to default architectural template
+  }
+  return buildBlankTemplate();
+}
+
+export default function App() {
+  const [currentUser, setCurrentUser] = useState<LocalUser | null>(() => getActiveLocalUser());
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authTab, setAuthTab] = useState<AuthTab>('login');
+  const [history, setHistory] = useState<HistoryState>(() =>
+    createHistory(loadDocumentForUser(getActiveLocalUser()))
+  );
+  const doc = history.present;
+
+  const [activeTool, setActiveTool] = useState<ToolId>('select');
+  const [activeBlock, setActiveBlock] = useState<BlockId>('door_single');
+  const [circleMode, setCircleMode] = useState<'radius' | 'diameter' | '2p'>('radius');
+  const [dimRadiusMode, setDimRadiusMode] = useState<'radius' | 'diameter'>('radius');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [clipboard, setClipboard] = useState<CadEntity[]>([]);
+  const [settings, setSettings] = useState<DraftingSettings>(DEFAULT_SETTINGS);
+  const [showInspector, setShowInspector] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('properties');
+
+  const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [prompt, setPrompt] = useState('Type a command');
+  const [promptOptions, setPromptOptions] = useState<CommandOption[]>([]);
+  const [cmdLog, setCmdLog] = useState<CommandLogEntry[]>([
+    {
+      id: createId('lg'),
+      kind: 'info',
+      text: 'DraftLine CAD workspace ready. Commands: L, PL, REC, C, A, POL, H, T, M, CO, RO, MI, SC, O, TR, DIM, DRA, DDI, DI, Z, U.',
+    },
+    {
+      id: createId('lg'),
+      kind: 'info',
+      text: 'Exact sizes: Click Line → type 10 + Enter | Click Rect → type 10, Tab, 20 + Enter | Click Circle → type 10 + Enter.',
+    },
+  ]);
+
+  const canvasRef = useRef<CadCanvasHandle>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const addLog = useCallback((kind: CommandLogEntry['kind'], text: string) => {
+    setCmdLog((prev) => [...prev.slice(-140), { id: createId('lg'), kind, text }]);
+  }, []);
+
+  // Unified settings updater: keep ORTHO and POLAR mutually exclusive like standard CAD drafting
+  const updateSettings = useCallback((patch: Partial<DraftingSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.ortho === true) next.polar = false;
+      else if (patch.polar === true) next.ortho = false;
+      if (patch.dimStyle) {
+        try {
+          localStorage.setItem(DIM_STYLE_KEY, JSON.stringify(next.dimStyle));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  // Track real browser Fullscreen state & re-fit canvas cleanly
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+      window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    try {
+      if (!document.fullscreenElement) {
+        const el = document.documentElement;
+        if (el.requestFullscreen) {
+          el.requestFullscreen().catch(() => {
+            // Fallback inside sandboxed iframes: maximize viewport by collapsing side palette
+            setShowInspector(false);
+            window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+          });
+        } else {
+          setShowInspector(false);
+          window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+        }
+      } else if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      setShowInspector(false);
+      window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+    }
+  }, []);
+
+  // Persist document automatically in localStorage scoped to current user (or guest)
+  useEffect(() => {
+    try {
+      localStorage.setItem(getUserDocStorageKey(currentUser), JSON.stringify(doc));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [currentUser, doc]);
+
+  const handleOpenAuth = useCallback((tab: AuthTab) => {
+    setAuthTab(tab);
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    (user: LocalUser, isNewAccount: boolean) => {
+      setCurrentUser(user);
+      const nextDoc = loadDocumentForUser(user);
+      setHistory(createHistory(nextDoc));
+      setSelectedIds([]);
+      setActiveTool('select');
+      addLog(
+        'info',
+        isNewAccount
+          ? `Account created. Signed in as ${user.name}.`
+          : `Signed in as ${user.name}.`
+      );
+      window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+    },
+    [addLog]
+  );
+
+  const handleLogout = useCallback(() => {
+    logoutLocalAccount();
+    setCurrentUser(null);
+    setHistory(createHistory(loadDocumentForUser(null)));
+    setSelectedIds([]);
+    setActiveTool('select');
+    addLog('info', 'Logged out. Switched to guest workspace.');
+    window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+  }, [addLog]);
+
+  const commitDoc = useCallback((next: CadDocument) => {
+    setHistory((prev) => pushHistory(prev, { ...next, updatedAt: Date.now() }));
+  }, []);
+
+  const handleCommitEntities = useCallback(
+    (nextEntities: CadEntity[], logText?: string) => {
+      setHistory((prev) =>
+        pushHistory(prev, { ...prev.present, entities: nextEntities, updatedAt: Date.now() })
+      );
+      if (logText) addLog('info', logText);
+    },
+    [addLog]
+  );
+
+  const handleUpdateEntities = useCallback(
+    (ids: string[], updater: (e: CadEntity) => CadEntity) => {
+      const idSet = new Set(ids);
+      commitDoc({
+        ...doc,
+        entities: doc.entities.map((e) => (idSet.has(e.id) ? updater(e) : e)),
+      });
+    },
+    [commitDoc, doc]
+  );
+
+  const activeLayerObj = doc.layers.find((l) => l.id === doc.activeLayerId);
+  const firstSelectedObj = selectedIds.length > 0 ? doc.entities.find((e) => e.id === selectedIds[0]) : undefined;
+  const activeColor =
+    firstSelectedObj?.color ??
+    (firstSelectedObj ? doc.layers.find((l) => l.id === firstSelectedObj.layerId)?.color : undefined) ??
+    activeLayerObj?.color ??
+    '#FFFFFF';
+
+  const handleApplyColor = useCallback(
+    (hex: string) => {
+      if (selectedIds.length > 0) {
+        const idSet = new Set(selectedIds);
+        commitDoc({
+          ...doc,
+          entities: doc.entities.map((e) => (idSet.has(e.id) ? { ...e, color: hex } : e)),
+        });
+        addLog('info', `Color changed to ${hex.toUpperCase()} for ${selectedIds.length} selected object(s).`);
+      } else {
+        commitDoc({
+          ...doc,
+          layers: doc.layers.map((l) => (l.id === doc.activeLayerId ? { ...l, color: hex } : l)),
+        });
+        addLog('info', `Drawing color set to ${hex.toUpperCase()}.`);
+      }
+    },
+    [addLog, commitDoc, doc, selectedIds]
+  );
+
+  const handleDeleteSelection = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const set = new Set(selectedIds);
+    const nextEntities = doc.entities.filter((e) => !set.has(e.id));
+    commitDoc({ ...doc, entities: nextEntities });
+    addLog('info', `Erased ${selectedIds.length} object(s).`);
+    setSelectedIds([]);
+  }, [addLog, commitDoc, doc, selectedIds]);
+
+  const handleClearScreen = useCallback(() => {
+    if (doc.entities.length === 0) return;
+    const count = doc.entities.length;
+    commitDoc({ ...doc, entities: [] });
+    setSelectedIds([]);
+    addLog('info', `Cleared screen (${count} object(s) deleted). Press Ctrl+Z to undo.`);
+  }, [addLog, commitDoc, doc]);
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const set = new Set(selectedIds);
+    const shift = doc.gridSpacing || 20;
+    const copies = doc.entities
+      .filter((e) => set.has(e.id))
+      .map((e) => translateEntity(e, shift, -shift, createId('cp')));
+    commitDoc({ ...doc, entities: [...doc.entities, ...copies] });
+    setSelectedIds(copies.map((c) => c.id));
+    addLog('info', `Copied ${copies.length} object(s).`);
+  }, [addLog, commitDoc, doc, selectedIds]);
+
+  const handleCopyClipboard = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const set = new Set(selectedIds);
+    const picked = doc.entities.filter((e) => set.has(e.id));
+    setClipboard(picked);
+    addLog('info', `Copied ${picked.length} object(s) to clipboard.`);
+  }, [addLog, doc.entities, selectedIds]);
+
+  const handleCut = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const set = new Set(selectedIds);
+    const picked = doc.entities.filter((e) => set.has(e.id));
+    setClipboard(picked);
+    commitDoc({ ...doc, entities: doc.entities.filter((e) => !set.has(e.id)) });
+    setSelectedIds([]);
+    addLog('info', `Cut ${picked.length} object(s) to clipboard.`);
+  }, [addLog, commitDoc, doc, selectedIds]);
+
+  const handlePaste = useCallback(() => {
+    if (clipboard.length === 0) return;
+    const shift = doc.gridSpacing || 20;
+    const clones = clipboard.map((e) => translateEntity(e, shift, -shift, createId('ps')));
+    commitDoc({ ...doc, entities: [...doc.entities, ...clones] });
+    setSelectedIds(clones.map((c) => c.id));
+    addLog('info', `Pasted ${clones.length} object(s).`);
+  }, [addLog, clipboard, commitDoc, doc]);
+
+  const handleExplode = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const set = new Set(selectedIds);
+    let count = 0;
+    const nextEntities = doc.entities.flatMap((e) => {
+      if (!set.has(e.id)) return [e];
+      const parts = explodeEntity(e);
+      if (parts) {
+        count++;
+        return parts;
+      }
+      return [e];
+    });
+    if (count > 0) {
+      commitDoc({ ...doc, entities: nextEntities });
+      setSelectedIds([]);
+      addLog('info', `Exploded ${count} compound object(s) into lines.`);
+    } else {
+      addLog('info', 'Select a rectangle, polyline, or polygon to explode.');
+    }
+  }, [addLog, commitDoc, doc, selectedIds]);
+
+  const handleJoin = useCallback(() => {
+    if (selectedIds.length < 2) {
+      addLog('info', 'Select 2 or more connected lines to join.');
+      return;
+    }
+    const set = new Set(selectedIds);
+    const lines = doc.entities.filter((e): e is LineEntity => set.has(e.id) && e.type === 'line');
+    if (lines.length < 2) {
+      addLog('info', 'Join works on 2 or more connected line segments.');
+      return;
+    }
+    const joined = joinLinesToPolyline(lines);
+    if (!joined) return;
+    const removeIds = new Set(lines.map((l) => l.id));
+    const nextEntities = [...doc.entities.filter((e) => !removeIds.has(e.id)), joined];
+    commitDoc({ ...doc, entities: nextEntities });
+    setSelectedIds([joined.id]);
+    addLog('info', `Joined ${lines.length} lines into a polyline.`);
+  }, [addLog, commitDoc, doc, selectedIds]);
+
+  const handleArrayRect = useCallback(() => {
+    if (selectedIds.length === 0) {
+      addLog('info', 'Select object(s) first, then click Array.');
+      return;
+    }
+    const set = new Set(selectedIds);
+    const picked = doc.entities.filter((e) => set.has(e.id));
+    const created = arrayEntitiesRect(
+      picked,
+      settings.arrayRows,
+      settings.arrayCols,
+      settings.arraySpacingX,
+      settings.arraySpacingY
+    );
+    if (created.length === 0) return;
+    commitDoc({ ...doc, entities: [...doc.entities, ...created] });
+    addLog('info', `Array created: ${settings.arrayRows}×${settings.arrayCols} (${created.length} copies).`);
+  }, [addLog, commitDoc, doc, selectedIds, settings.arrayCols, settings.arrayRows, settings.arraySpacingX, settings.arraySpacingY]);
+
+  const handleUndo = useCallback(() => {
+    setHistory((prev) => undoHistory(prev));
+    setSelectedIds([]);
+    addLog('info', 'Undo');
+  }, [addLog]);
+
+  const handleRedo = useCallback(() => {
+    setHistory((prev) => redoHistory(prev));
+    setSelectedIds([]);
+    addLog('info', 'Redo');
+  }, [addLog]);
+
+  const handleAddLayer = useCallback(() => {
+    const num = doc.layers.length + 1;
+    const layer: CadLayer = {
+      id: createId('ly'),
+      name: `LAYER_${num}`,
+      color: '#38BDF8',
+      lineType: 'continuous',
+      lineWeight: 0.25,
+      visible: true,
+      locked: false,
+      printable: true,
+    };
+    commitDoc({ ...doc, layers: [...doc.layers, layer], activeLayerId: layer.id });
+    addLog('info', `Created layer ${layer.name}`);
+  }, [addLog, commitDoc, doc]);
+
+  const handleUpdateLayer = useCallback(
+    (layerId: string, patch: Partial<CadLayer>) => {
+      commitDoc({
+        ...doc,
+        layers: doc.layers.map((l) => (l.id === layerId ? { ...l, ...patch } : l)),
+      });
+    },
+    [commitDoc, doc]
+  );
+
+  const handleDeleteLayer = useCallback(
+    (layerId: string) => {
+      if (doc.layers.length <= 1) return;
+      const remaining = doc.layers.filter((l) => l.id !== layerId);
+      const fallbackId = remaining[0].id;
+      const nextEntities = doc.entities.map((e) => (e.layerId === layerId ? { ...e, layerId: fallbackId } : e));
+      commitDoc({
+        ...doc,
+        layers: remaining,
+        activeLayerId: doc.activeLayerId === layerId ? fallbackId : doc.activeLayerId,
+        entities: nextEntities,
+      });
+      addLog('info', 'Layer deleted; objects moved to default layer.');
+    },
+    [addLog, commitDoc, doc]
+  );
+
+  const handleLoadTemplate = useCallback(
+    (templateId: string) => {
+      const tpl = CAD_TEMPLATES.find((t) => t.id === templateId);
+      if (!tpl) return;
+      const nextDoc = tpl.build();
+      setHistory(createHistory(nextDoc));
+      setSelectedIds([]);
+      setActiveTool('select');
+      addLog('info', `Opened template: ${tpl.title}`);
+      window.setTimeout(() => canvasRef.current?.zoomExtents(), 50);
+    },
+    [addLog]
+  );
+
+  const handleNewDrawing = useCallback(() => {
+    const nextDoc = buildBlankTemplate();
+    setHistory(createHistory(nextDoc));
+    setSelectedIds([]);
+    setActiveTool('select');
+    addLog('info', 'New blank drawing created.');
+    window.setTimeout(() => canvasRef.current?.zoomExtents(), 50);
+  }, [addLog]);
+
+  const handleExportDXF = useCallback(() => {
+    const safeName = doc.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase() || 'drawing';
+    triggerDownload(exportToDXF(doc), `${safeName}.dxf`, 'application/dxf');
+    addLog('info', `Exported ${safeName}.dxf`);
+  }, [addLog, doc]);
+
+  const handleExportSVG = useCallback(() => {
+    const safeName = doc.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase() || 'drawing';
+    triggerDownload(exportToSVG(doc, settings.paperLight), `${safeName}.svg`, 'image/svg+xml;charset=utf-8');
+    addLog('info', `Exported ${safeName}.svg`);
+  }, [addLog, doc, settings.paperLight]);
+
+  const handleExportPNG = useCallback(() => {
+    const dataUrl = canvasRef.current?.exportPngDataUrl();
+    if (!dataUrl) return;
+    const safeName = doc.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase() || 'drawing';
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${safeName}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    addLog('info', `Plotted ${safeName}.png`);
+  }, [addLog, doc.name]);
+
+  const handleExportJSON = useCallback(() => {
+    const safeName = doc.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase() || 'drawing';
+    triggerDownload(JSON.stringify(doc, null, 2), `${safeName}.json`, 'application/json');
+    addLog('info', `Saved ${safeName}.json`);
+  }, [addLog, doc]);
+
+  const handleFileImport = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let nextDoc: CadDocument;
+        if (file.name.toLowerCase().endsWith('.dxf')) {
+          nextDoc = importFromDXF(text, file.name);
+        } else {
+          const parsed = JSON.parse(text) as CadDocument;
+          if (!parsed.layers || !parsed.entities) throw new Error('Invalid CAD project file');
+          nextDoc = parsed;
+        }
+        setHistory(createHistory(nextDoc));
+        setSelectedIds([]);
+        setActiveTool('select');
+        addLog('info', `Opened ${file.name} (${nextDoc.entities.length} objects)`);
+        window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+      } catch {
+        addLog('error', `Could not open ${file.name}. Use a valid ASCII .dxf or .json file.`);
+      }
+    },
+    [addLog]
+  );
+
+  // Handle clickable AutoCAD 2020 command line bracket options ([Undo], [Close], [Dimensions], [Diameter], [Radius])
+  const handleTriggerOption = useCallback(
+    (key: string) => {
+      const upper = key.toUpperCase();
+      if (upper === 'U' && (activeTool === 'line' || activeTool === 'polyline')) {
+        canvasRef.current?.undoLastSegment();
+        addLog('info', 'Last segment undone.');
+        return;
+      }
+      if (upper === 'C' && activeTool === 'polyline') {
+        canvasRef.current?.finishActive(true);
+        return;
+      }
+      if (upper === 'D' && activeTool === 'circle') {
+        setCircleMode('diameter');
+        addLog('info', 'CIRCLE mode switched to Center, Diameter.');
+        return;
+      }
+      if (upper === 'R' && activeTool === 'circle') {
+        setCircleMode('radius');
+        addLog('info', 'CIRCLE mode switched to Center, Radius.');
+        return;
+      }
+      if (upper === 'D' && activeTool === 'rect') {
+        addLog('info', 'RECTANG Dimensions: type Width, press Tab (or comma), type Height, then Enter.');
+        return;
+      }
+    },
+    [activeTool, addLog]
+  );
+
+  // CAD Command Line interpreter
+  const handleSubmitCommand = useCallback(
+    (raw: string) => {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        canvasRef.current?.finishActive(false);
+        return;
+      }
+
+      addLog('command', `> ${trimmed}`);
+      const upper = trimmed.toUpperCase();
+
+      // Context-sensitive sub-options
+      if (upper === 'U' && (activeTool === 'line' || activeTool === 'polyline')) {
+        canvasRef.current?.undoLastSegment();
+        return;
+      }
+      if (upper === 'C' && activeTool === 'polyline') {
+        canvasRef.current?.finishActive(true);
+        return;
+      }
+      if (upper === 'D' && activeTool === 'circle') {
+        setCircleMode('diameter');
+        addLog('info', 'CIRCLE Specify diameter of circle:');
+        return;
+      }
+      if (upper === 'R' && activeTool === 'circle') {
+        setCircleMode('radius');
+        addLog('info', 'CIRCLE Specify radius of circle:');
+        return;
+      }
+      if (upper === 'D' && activeTool === 'rect') {
+        addLog('info', 'RECTANG Type Width, press Tab, type Height, then press Enter (or type e.g. 10,20).');
+        return;
+      }
+
+      // Check numeric distance / radius / angle / scale input
+      if (/^-?\d*\.?\d+$/.test(trimmed)) {
+        const num = Number(trimmed);
+        if (canvasRef.current?.feedDistanceOrValue(num)) return;
+        const base = canvasRef.current?.getLastPoint() ?? null;
+        const cur = canvasRef.current?.getCursorWorld() ?? null;
+        const pt = parseCoordinateInput(trimmed, base, cur);
+        if (pt && canvasRef.current?.feedPoint(pt)) return;
+      }
+
+      // Quick inline exact shortcuts: "L 10", "L 10@45", "REC 10,20", "REC 10x20", "C 10", "CD 20"
+      const rectInline = upper.match(/^(?:REC|RECT|RECTANG|RECTANGLE)\s+(\d*\.?\d+)\s*[,X×]\s*(\d*\.?\d+)$/);
+      if (rectInline) {
+        const w = Number(rectInline[1]);
+        const h = Number(rectInline[2]);
+        if (w > 0 && h > 0) {
+          const base = canvasRef.current?.getLastPoint() ?? { x: 0, y: 0 };
+          const rect: CadEntity = {
+            id: createId('rc'),
+            layerId: doc.activeLayerId,
+            type: 'rect',
+            x: base.x,
+            y: base.y,
+            width: w,
+            height: h,
+          };
+          handleCommitEntities([...doc.entities, rect], `Rectangle ${w}×${h} ${doc.unit} created at (${base.x}, ${base.y}).`);
+          return;
+        }
+      }
+      const lineInline = upper.match(/^(?:L|LINE)\s+(\d*\.?\d+)(?:\s*[@<]\s*(-?\d*\.?\d+))?$/);
+      if (lineInline) {
+        const len = Number(lineInline[1]);
+        const angDeg = lineInline[2] !== undefined ? Number(lineInline[2]) : 0;
+        const rad = (angDeg * Math.PI) / 180;
+        if (len > 0) {
+          const base = canvasRef.current?.getLastPoint() ?? { x: 0, y: 0 };
+          const line: CadEntity = {
+            id: createId('ln'),
+            layerId: doc.activeLayerId,
+            type: 'line',
+            x1: base.x,
+            y1: base.y,
+            x2: base.x + len * Math.cos(rad),
+            y2: base.y + len * Math.sin(rad),
+          };
+          handleCommitEntities([...doc.entities, line], `Line ${len} ${doc.unit} @ ${angDeg}° created.`);
+          return;
+        }
+      }
+      const circleInline = upper.match(/^(?:C|CIRCLE|CD)\s+(\d*\.?\d+)$/);
+      if (circleInline) {
+        const val = Number(circleInline[1]);
+        const isDia = upper.startsWith('CD ');
+        const r = isDia ? val / 2 : val;
+        if (r > 0) {
+          const base = canvasRef.current?.getLastPoint() ?? { x: 0, y: 0 };
+          const circle: CadEntity = {
+            id: createId('ci'),
+            layerId: doc.activeLayerId,
+            type: 'circle',
+            cx: base.x,
+            cy: base.y,
+            r,
+          };
+          handleCommitEntities([...doc.entities, circle], `Circle ${isDia ? `Ø${val}` : `R${val}`} ${doc.unit} created.`);
+          return;
+        }
+      }
+
+      // Check coordinate input (e.g. 100,50 | @100,0 | @120<45)
+      if (trimmed.includes(',') || trimmed.includes('<')) {
+        const base = canvasRef.current?.getLastPoint() ?? null;
+        const cur = canvasRef.current?.getCursorWorld() ?? null;
+        const pt = parseCoordinateInput(trimmed, base, cur);
+        if (pt) {
+          canvasRef.current?.feedPoint(pt);
+          return;
+        }
+      }
+
+      // Named CAD commands & aliases
+      const aliasMap: Record<string, ToolId> = {
+        L: 'line',
+        LINE: 'line',
+        PL: 'polyline',
+        PLINE: 'polyline',
+        POLYLINE: 'polyline',
+        REC: 'rect',
+        RECT: 'rect',
+        RECTANG: 'rect',
+        RECTANGLE: 'rect',
+        C: 'circle',
+        CIRCLE: 'circle',
+        A: 'arc',
+        ARC: 'arc',
+        POL: 'polygon',
+        POLYGON: 'polygon',
+        EL: 'ellipse',
+        ELLIPSE: 'ellipse',
+        PO: 'point',
+        POINT: 'point',
+        T: 'text',
+        TEXT: 'text',
+        H: 'hatch',
+        HATCH: 'hatch',
+        M: 'move',
+        MOVE: 'move',
+        CO: 'copy',
+        CP: 'copy',
+        COPY: 'copy',
+        RO: 'rotate',
+        ROTATE: 'rotate',
+        MI: 'mirror',
+        MIRROR: 'mirror',
+        SC: 'scale',
+        SCALE: 'scale',
+        O: 'offset',
+        OFFSET: 'offset',
+        TR: 'trim',
+        TRIM: 'trim',
+        DIM: 'dim_linear',
+        DLI: 'dim_linear',
+        DAL: 'dim_aligned',
+        DIMALIGNED: 'dim_aligned',
+        DAN: 'dim_angular',
+        DIMANGULAR: 'dim_angular',
+        LE: 'leader',
+        MLEADER: 'leader',
+        LEADER: 'leader',
+        DR: 'dim_radius',
+        DRA: 'dim_radius',
+        DDI: 'dim_radius',
+        DI: 'measure',
+        DIST: 'measure',
+        AA: 'measure_area',
+        AREA: 'measure_area',
+        XL: 'xline',
+        XLINE: 'xline',
+        RAY: 'ray',
+        SPL: 'spline',
+        SPLINE: 'spline',
+        REVCLOUD: 'revcloud',
+        EX: 'extend',
+        EXTEND: 'extend',
+        F: 'fillet',
+        FILLET: 'fillet',
+        CHA: 'chamfer',
+        CHAMFER: 'chamfer',
+        BR: 'break_ent',
+        BREAK: 'break_ent',
+        MA: 'match_prop',
+        MATCHPROP: 'match_prop',
+        P: 'pan',
+        PAN: 'pan',
+      };
+
+      if (upper === 'DDI') setDimRadiusMode('diameter');
+      if (upper === 'DRA' || upper === 'DR') setDimRadiusMode('radius');
+
+      if (aliasMap[upper]) {
+        setActiveTool(aliasMap[upper]);
+        return;
+      }
+
+      // Action commands
+      if (upper === 'E' || upper === 'ERASE' || upper === 'DEL' || upper === 'DELETE') {
+        handleDeleteSelection();
+        return;
+      }
+      if (upper === 'U' || upper === 'UNDO') {
+        handleUndo();
+        return;
+      }
+      if (upper === 'REDO') {
+        handleRedo();
+        return;
+      }
+      if (upper === 'X' || upper === 'EXPLODE') {
+        handleExplode();
+        return;
+      }
+      if (upper === 'J' || upper === 'JOIN') {
+        handleJoin();
+        return;
+      }
+      if (upper === 'AR' || upper === 'ARRAY') {
+        handleArrayRect();
+        return;
+      }
+      if (upper === 'CUT') {
+        handleCut();
+        return;
+      }
+      if (upper === 'PASTE') {
+        handlePaste();
+        return;
+      }
+      if (upper === 'Z' || upper === 'ZE' || upper === 'ZOOM' || upper === 'FIT') {
+        canvasRef.current?.zoomExtents();
+        addLog('info', 'Zoomed to extents.');
+        return;
+      }
+      if (upper === 'ALL' || upper === 'SELECTALL') {
+        setSelectedIds(doc.entities.map((e) => e.id));
+        addLog('info', `Selected all ${doc.entities.length} objects.`);
+        return;
+      }
+      if (upper === 'GRID') {
+        setSettings((s) => ({ ...s, showGrid: !s.showGrid }));
+        return;
+      }
+      if (upper === 'SNAP') {
+        setSettings((s) => ({ ...s, gridSnap: !s.gridSnap }));
+        return;
+      }
+      if (upper === 'ORTHO') {
+        updateSettings({ ortho: !settings.ortho });
+        return;
+      }
+      if (upper === 'POLAR') {
+        updateSettings({ polar: !settings.polar });
+        return;
+      }
+      if (upper === 'OSNAP') {
+        updateSettings({ osnap: !settings.osnap });
+        return;
+      }
+      if (upper === 'DYN') {
+        updateSettings({ dynamicInput: !settings.dynamicInput });
+        return;
+      }
+      if (upper === 'ADIM' || upper === 'AUTODIM') {
+        updateSettings({ autoDimension: !settings.autoDimension });
+        return;
+      }
+      if (upper === 'LA' || upper === 'LAYER') {
+        setShowInspector(true);
+        setInspectorTab('layers');
+        return;
+      }
+      if (upper === 'PR' || upper === 'PROPS' || upper === 'PROPERTIES') {
+        setShowInspector(true);
+        setInspectorTab('properties');
+        return;
+      }
+      if (upper === 'ESC' || upper === 'CANCEL') {
+        canvasRef.current?.cancelActive();
+        return;
+      }
+      if (upper === 'CLEAR' || upper === 'NEW') {
+        handleNewDrawing();
+        return;
+      }
+      if (upper === 'DXF') {
+        handleExportDXF();
+        return;
+      }
+      if (upper === 'SVG') {
+        handleExportSVG();
+        return;
+      }
+      if (upper === 'LOGIN' || upper === 'SIGNIN') {
+        handleOpenAuth('login');
+        return;
+      }
+      if (upper === 'REGISTER' || upper === 'SIGNUP') {
+        handleOpenAuth('register');
+        return;
+      }
+      if (upper === 'LOGOUT' || upper === 'SIGNOUT') {
+        handleLogout();
+        return;
+      }
+      if (upper.startsWith('OFFSET ')) {
+        const val = Number(upper.replace('OFFSET ', ''));
+        if (Number.isFinite(val) && val > 0) {
+          setSettings((s) => ({ ...s, offsetDistance: val }));
+          setActiveTool('offset');
+          addLog('info', `Offset distance set to ${val}`);
+          return;
+        }
+      }
+      if (upper.startsWith('SIDES ')) {
+        const val = Math.round(Number(upper.replace('SIDES ', '')));
+        if (Number.isFinite(val) && val >= 3 && val <= 24) {
+          setSettings((s) => ({ ...s, polygonSides: val }));
+          setActiveTool('polygon');
+          addLog('info', `Polygon sides set to ${val}`);
+          return;
+        }
+      }
+
+      addLog('error', `Unknown command "${trimmed}". Press Enter or try L, PL, REC, C, A, M, O, TR, DIM, Z.`);
+    },
+    [
+      activeTool,
+      addLog,
+      doc.activeLayerId,
+      doc.entities,
+      doc.unit,
+      handleArrayRect,
+      handleCommitEntities,
+      handleCut,
+      handleDeleteSelection,
+      handleExplode,
+      handleExportDXF,
+      handleExportSVG,
+      handleJoin,
+      handleLogout,
+      handleNewDrawing,
+      handleOpenAuth,
+      handlePaste,
+      handleRedo,
+      handleUndo,
+      settings.autoDimension,
+      settings.dynamicInput,
+      settings.ortho,
+      settings.osnap,
+      settings.polar,
+      updateSettings,
+    ]
+  );
+
+  // Global CAD Keyboard Shortcuts (F3/F7/F8/F9/F10/F12, Ctrl+1/Z/Y/A, Esc, Del, single-key tools)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+
+      if (e.key === 'F3') {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, osnap: !s.osnap }));
+        return;
+      }
+      if (e.key === 'F7') {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, showGrid: !s.showGrid }));
+        return;
+      }
+      if (e.key === 'F8') {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, ortho: !s.ortho, polar: !s.ortho ? false : s.polar }));
+        return;
+      }
+      if (e.key === 'F9') {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, gridSnap: !s.gridSnap }));
+        return;
+      }
+      if (e.key === 'F10') {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, polar: !s.polar, ortho: !s.polar ? false : s.ortho }));
+        return;
+      }
+      if (e.key === 'F12') {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, dynamicInput: !s.dynamicInput }));
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key === '1') {
+        e.preventDefault();
+        setShowInspector((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        canvasRef.current?.cancelActive();
+        if (inInput) (target as HTMLElement).blur();
+        return;
+      }
+
+      if (inInput) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedIds(doc.entities.map((ent) => ent.id));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        handleCopyClipboard();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        handleCut();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        handlePaste();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === '0') {
+        e.preventDefault();
+        handleToggleFullscreen();
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleDeleteSelection();
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        canvasRef.current?.finishActive(false);
+        return;
+      }
+
+      // Single-letter drafting shortcuts
+      const k = e.key.toLowerCase();
+      if (k === 'l') setActiveTool('line');
+      else if (k === 'c') setActiveTool('circle');
+      else if (k === 'r') setActiveTool('rect');
+      else if (k === 'a') setActiveTool('arc');
+      else if (k === 'p') setActiveTool('polyline');
+      else if (k === 'm') setActiveTool('move');
+      else if (k === 'o') setActiveTool('offset');
+      else if (k === 't') setActiveTool('text');
+      else if (k === 'h') setActiveTool('hatch');
+      else if (k === 'd') setActiveTool('dim_linear');
+      else if (k === 'z') canvasRef.current?.zoomExtents();
+      else if (k === 'e') handleDeleteSelection();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [doc.entities, handleCopyClipboard, handleCut, handleDeleteSelection, handlePaste, handleRedo, handleToggleFullscreen, handleUndo]);
+
+  return (
+    <div className="fixed inset-0 h-screen w-screen flex flex-col overflow-hidden bg-[#212830] text-[#E2E8F0]">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".dxf,.json"
+        className="hidden"
+        onChange={handleFileImport}
+      />
+
+      <TopRibbon
+        docName={doc.name}
+        docUnit={doc.unit}
+        onChangeUnit={(u: DrawingUnit) => commitDoc({ ...doc, unit: u })}
+        onRenameDoc={(name) => commitDoc({ ...doc, name })}
+        activeTool={activeTool}
+        onSelectTool={setActiveTool}
+        activeBlock={activeBlock}
+        onSelectBlock={setActiveBlock}
+        circleMode={circleMode}
+        onSetCircleMode={setCircleMode}
+        dimRadiusMode={dimRadiusMode}
+        onSetDimRadiusMode={setDimRadiusMode}
+        layers={doc.layers}
+        activeLayerId={doc.activeLayerId}
+        onSetActiveLayer={(layerId) => commitDoc({ ...doc, activeLayerId: layerId })}
+        onUpdateLayer={handleUpdateLayer}
+        activeColor={activeColor}
+        onApplyColor={handleApplyColor}
+        onOpenLayersTab={() => {
+          setShowInspector(true);
+          setInspectorTab('layers');
+        }}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+        canUndo={history.past.length > 0}
+        canRedo={history.future.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        hasSelection={selectedIds.length > 0}
+        hasEntities={doc.entities.length > 0}
+        hasClipboard={clipboard.length > 0}
+        onCut={handleCut}
+        onCopyClipboard={handleCopyClipboard}
+        onPaste={handlePaste}
+        onExplode={handleExplode}
+        onJoin={handleJoin}
+        onArrayRect={handleArrayRect}
+        onDeleteSelection={handleDeleteSelection}
+        onClearScreen={handleClearScreen}
+        onSelectAll={() => setSelectedIds(doc.entities.map((e) => e.id))}
+        onZoomExtents={() => canvasRef.current?.zoomExtents()}
+        onZoomBy={(factor) => canvasRef.current?.zoomBy(factor)}
+        onNewDrawing={handleNewDrawing}
+        onLoadTemplate={handleLoadTemplate}
+        onImportClick={() => fileInputRef.current?.click()}
+        onExportDXF={handleExportDXF}
+        onExportSVG={handleExportSVG}
+        onExportPNG={handleExportPNG}
+        onExportJSON={handleExportJSON}
+        paperLight={settings.paperLight}
+        onTogglePaperLight={() => updateSettings({ paperLight: !settings.paperLight })}
+        showInspector={showInspector}
+        onToggleInspector={() => {
+          setShowInspector((v) => !v);
+          window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
+        }}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
+        currentUser={currentUser}
+        onOpenAuth={handleOpenAuth}
+        onLogout={handleLogout}
+      />
+
+      <main className="flex-1 flex min-h-0 overflow-hidden relative">
+        <CadCanvas
+          ref={canvasRef}
+          doc={doc}
+          activeTool={activeTool}
+          activeBlock={activeBlock}
+          circleMode={circleMode}
+          dimRadiusMode={dimRadiusMode}
+          selectedIds={selectedIds}
+          settings={settings}
+          canUndo={history.past.length > 0}
+          canRedo={history.future.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onOpenProperties={() => {
+            setShowInspector(true);
+            setInspectorTab('properties');
+          }}
+          onUpdateSettings={updateSettings}
+          onSetSelectedIds={setSelectedIds}
+          onCommitEntities={handleCommitEntities}
+          onCursorMove={(pt, z) => {
+            setCursorWorld(pt);
+            setZoom(z);
+          }}
+          onPromptChange={(nextPrompt, nextOptions) => {
+            setPrompt(nextPrompt);
+            setPromptOptions(nextOptions ?? []);
+          }}
+          onLog={addLog}
+          onSelectTool={setActiveTool}
+        />
+
+        {showInspector && (
+          <RightInspector
+            doc={doc}
+            selectedIds={selectedIds}
+            settings={settings}
+            activeTab={inspectorTab}
+            onChangeTab={setInspectorTab}
+            onUpdateSettings={updateSettings}
+            onUpdateEntities={handleUpdateEntities}
+            onDeleteSelected={handleDeleteSelection}
+            onDuplicateSelected={handleDuplicateSelected}
+            onAddLayer={handleAddLayer}
+            onUpdateLayer={handleUpdateLayer}
+            onDeleteLayer={handleDeleteLayer}
+            onSetActiveLayer={(layerId) => commitDoc({ ...doc, activeLayerId: layerId })}
+            onLoadTemplate={handleLoadTemplate}
+          />
+        )}
+      </main>
+
+      <CommandBar
+        prompt={prompt}
+        options={promptOptions}
+        onTriggerOption={handleTriggerOption}
+        history={cmdLog}
+        onSubmitCommand={handleSubmitCommand}
+        cursorWorld={cursorWorld}
+        zoom={zoom}
+        unit={doc.unit}
+        onChangeUnit={(u: DrawingUnit) => commitDoc({ ...doc, unit: u })}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+        selectedCount={selectedIds.length}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        initialTab={authTab}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,1462 @@
+import {
+  arcFromThreePoints,
+  buildRevcloudPoints,
+  formatNumber,
+  getAdaptiveGridStep,
+  getDimensionGeometry,
+  getEntityGrips,
+  getPolygonVertices,
+  normalizeAngle,
+  radToDeg,
+  screenToWorld,
+  worldToScreen,
+} from './geometry';
+import type {
+  CadDocument,
+  CadEntity,
+  CadLayer,
+  DimensionStyleSettings,
+  DraftingSettings,
+  LineType,
+  Point2D,
+  PreviewState,
+  SnapResult,
+  ViewportState,
+} from './types';
+
+function resolveColor(entity: CadEntity, layer: CadLayer | undefined, paperLight: boolean): string {
+  const raw = entity.color ?? layer?.color ?? (paperLight ? '#111827' : '#FFFFFF');
+  // Auto-invert pure white/ink-black so drawings stay legible when toggling Paper Light / Model Dark
+  if (paperLight && raw.toUpperCase() === '#FFFFFF') return '#111827';
+  if (paperLight && raw.toUpperCase() === '#4ADE80') return '#15803D';
+  if (!paperLight && raw.toUpperCase() === '#111827') return '#E6EAF0';
+  return raw;
+}
+
+function getLineDash(lineType: LineType, scale = 1): number[] {
+  switch (lineType) {
+    case 'dashed':
+      return [10 * scale, 6 * scale];
+    case 'hidden':
+      return [5 * scale, 4 * scale];
+    case 'center':
+      return [16 * scale, 4 * scale, 3 * scale, 4 * scale];
+    case 'dotted':
+      return [2 * scale, 4 * scale];
+    default:
+      return [];
+  }
+}
+
+export function renderGrid(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  vp: ViewportState,
+  settings: DraftingSettings
+) {
+  const bg = settings.paperLight ? '#F8FAFC' : '#212830';
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, width, height);
+
+  if (settings.showGrid) {
+    // Adaptive grid spacing shared with SNAP so grid snap always lands on visible grid intersections
+    const minor = getAdaptiveGridStep(vp.zoom);
+
+    const major = minor * 5;
+    const topLeft = screenToWorld({ x: 0, y: 0 }, vp);
+    const botRight = screenToWorld({ x: width, y: height }, vp);
+
+    const startX = Math.floor(topLeft.x / minor) * minor;
+    const endX = Math.ceil(botRight.x / minor) * minor;
+    const startY = Math.floor(botRight.y / minor) * minor;
+    const endY = Math.ceil(topLeft.y / minor) * minor;
+
+    const minorColor = settings.paperLight ? 'rgba(148, 163, 184, 0.24)' : 'rgba(148, 163, 184, 0.09)';
+    const majorColor = settings.paperLight ? 'rgba(100, 116, 139, 0.36)' : 'rgba(148, 163, 184, 0.19)';
+
+    // Minor grid lines
+    ctx.beginPath();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = minorColor;
+    for (let x = startX; x <= endX; x += minor) {
+      if (Math.abs(Math.round(x / major) * major - x) < minor * 0.01) continue;
+      const sx = Math.round(x * vp.zoom + vp.offsetX) + 0.5;
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, height);
+    }
+    for (let y = startY; y <= endY; y += minor) {
+      if (Math.abs(Math.round(y / major) * major - y) < minor * 0.01) continue;
+      const sy = Math.round(-y * vp.zoom + vp.offsetY) + 0.5;
+      ctx.moveTo(0, sy);
+      ctx.lineTo(width, sy);
+    }
+    ctx.stroke();
+
+    // Major grid lines
+    ctx.beginPath();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = majorColor;
+    for (let x = startX; x <= endX; x += minor) {
+      if (Math.abs(Math.round(x / major) * major - x) >= minor * 0.01) continue;
+      const sx = Math.round(x * vp.zoom + vp.offsetX) + 0.5;
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, height);
+    }
+    for (let y = startY; y <= endY; y += minor) {
+      if (Math.abs(Math.round(y / major) * major - y) >= minor * 0.01) continue;
+      const sy = Math.round(-y * vp.zoom + vp.offsetY) + 0.5;
+      ctx.moveTo(0, sy);
+      ctx.lineTo(width, sy);
+    }
+    ctx.stroke();
+  }
+
+  // World Origin X (Red) and Y (Green) axes like AutoCAD Model Space
+  const origin = worldToScreen({ x: 0, y: 0 }, vp);
+  const ox = Math.round(origin.x) + 0.5;
+  const oy = Math.round(origin.y) + 0.5;
+
+  if (oy >= -1 && oy <= height + 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = settings.paperLight ? 'rgba(220, 38, 38, 0.45)' : 'rgba(239, 68, 68, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.moveTo(0, oy);
+    ctx.lineTo(width, oy);
+    ctx.stroke();
+  }
+
+  if (ox >= -1 && ox <= width + 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = settings.paperLight ? 'rgba(22, 163, 74, 0.45)' : 'rgba(34, 197, 94, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.moveTo(ox, 0);
+    ctx.lineTo(ox, height);
+    ctx.stroke();
+  }
+}
+
+export function renderUcsIcon(ctx: CanvasRenderingContext2D, height: number, paperLight: boolean) {
+  const x = 32;
+  const y = height - 28;
+  const len = 46;
+
+  ctx.save();
+  // Origin box (authentic AutoCAD 2020 hairline square)
+  ctx.strokeStyle = paperLight ? '#334155' : '#CBD5E1';
+  ctx.lineWidth = 1.25;
+  ctx.strokeRect(x - 4, y - 4, 8, 8);
+
+  // X Axis with arrowhead
+  ctx.beginPath();
+  ctx.strokeStyle = '#EF4444';
+  ctx.fillStyle = '#EF4444';
+  ctx.lineWidth = 1.6;
+  ctx.moveTo(x + 4, y);
+  ctx.lineTo(x + len, y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + len + 4, y);
+  ctx.lineTo(x + len - 3, y - 3);
+  ctx.lineTo(x + len - 3, y + 3);
+  ctx.closePath();
+  ctx.fill();
+
+  // Y Axis with arrowhead
+  ctx.beginPath();
+  ctx.strokeStyle = '#22C55E';
+  ctx.fillStyle = '#22C55E';
+  ctx.lineWidth = 1.6;
+  ctx.moveTo(x, y - 4);
+  ctx.lineTo(x, y - len);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x, y - len - 4);
+  ctx.lineTo(x - 3, y - len + 3);
+  ctx.lineTo(x + 3, y - len + 3);
+  ctx.closePath();
+  ctx.fill();
+
+  // Labels
+  ctx.font = '600 10px "IBM Plex Mono", monospace';
+  ctx.fillStyle = paperLight ? '#0F172A' : '#E2E8F0';
+  ctx.fillText('X', x + len + 7, y + 3);
+  ctx.fillText('Y', x - 3, y - len - 8);
+  ctx.restore();
+}
+
+export function renderEntity(
+  ctx: CanvasRenderingContext2D,
+  entity: CadEntity,
+  layer: CadLayer | undefined,
+  vp: ViewportState,
+  options: {
+    selected: boolean;
+    showLineWeight: boolean;
+    paperLight: boolean;
+    isGhost?: boolean;
+    unitLabel?: string;
+    dimStyle?: DimensionStyleSettings;
+  }
+) {
+  const { selected, showLineWeight, paperLight, isGhost, dimStyle, unitLabel } = options;
+  const baseColor = resolveColor(entity, layer, paperLight);
+  const strokeColor = selected ? '#38BDF8' : baseColor;
+  const lineType: LineType = entity.lineType ?? layer?.lineType ?? 'continuous';
+  const weightMm = entity.lineWeight ?? layer?.lineWeight ?? 0.25;
+  const strokeW = selected
+    ? Math.max(2, showLineWeight ? weightMm * 3.8 + 0.8 : 2)
+    : showLineWeight
+      ? Math.max(1, weightMm * 3.8)
+      : 1.2;
+
+  ctx.save();
+  if (isGhost) ctx.globalAlpha = 0.72;
+  ctx.strokeStyle = strokeColor;
+  ctx.fillStyle = strokeColor;
+  ctx.lineWidth = strokeW;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash(getLineDash(lineType, 1));
+
+  switch (entity.type) {
+    case 'line': {
+      const p1 = worldToScreen({ x: entity.x1, y: entity.y1 }, vp);
+      const p2 = worldToScreen({ x: entity.x2, y: entity.y2 }, vp);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      break;
+    }
+
+    case 'rect': {
+      const p1 = worldToScreen({ x: entity.x, y: entity.y }, vp);
+      const p2 = worldToScreen({ x: entity.x + entity.width, y: entity.y + entity.height }, vp);
+      ctx.strokeRect(
+        Math.min(p1.x, p2.x),
+        Math.min(p1.y, p2.y),
+        Math.abs(p2.x - p1.x),
+        Math.abs(p2.y - p1.y)
+      );
+      break;
+    }
+
+    case 'polyline': {
+      if (entity.points.length < 2) break;
+      ctx.beginPath();
+      const first = worldToScreen(entity.points[0], vp);
+      ctx.moveTo(first.x, first.y);
+      for (let i = 1; i < entity.points.length; i++) {
+        const sp = worldToScreen(entity.points[i], vp);
+        ctx.lineTo(sp.x, sp.y);
+      }
+      if (entity.closed) ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+
+    case 'circle': {
+      const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
+      const r = entity.r * vp.zoom;
+      if (r < 0.25) break;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+
+    case 'arc': {
+      const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
+      const r = entity.r * vp.zoom;
+      if (r < 0.25) break;
+      // Because screen Y is flipped, CCW world angles draw clockwise=true in canvas
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, r, -entity.startAngle, -entity.endAngle, true);
+      ctx.stroke();
+      break;
+    }
+
+    case 'ellipse': {
+      const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, Math.max(0.5, entity.rx * vp.zoom), Math.max(0.5, entity.ry * vp.zoom), -entity.rotation, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+
+    case 'polygon': {
+      const verts = getPolygonVertices(entity);
+      if (verts.length < 3) break;
+      ctx.beginPath();
+      const first = worldToScreen(verts[0], vp);
+      ctx.moveTo(first.x, first.y);
+      for (let i = 1; i < verts.length; i++) {
+        const p = worldToScreen(verts[i], vp);
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+
+    case 'point': {
+      const p = worldToScreen({ x: entity.x, y: entity.y }, vp);
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(p.x - 5, p.y - 5);
+      ctx.lineTo(p.x + 5, p.y + 5);
+      ctx.moveTo(p.x + 5, p.y - 5);
+      ctx.lineTo(p.x - 5, p.y + 5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+
+    case 'text': {
+      const p = worldToScreen({ x: entity.x, y: entity.y }, vp);
+      const pxSize = Math.max(6, entity.height * vp.zoom);
+      ctx.setLineDash([]);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(-entity.rotation);
+      ctx.font = `500 ${pxSize}px "IBM Plex Mono", monospace`;
+      ctx.textAlign = entity.align ?? 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(entity.text, 0, 0);
+      break;
+    }
+
+    case 'hatch': {
+      const p1 = worldToScreen({ x: entity.x, y: entity.y }, vp);
+      const p2 = worldToScreen({ x: entity.x + entity.width, y: entity.y + entity.height }, vp);
+      const left = Math.min(p1.x, p2.x);
+      const top = Math.min(p1.y, p2.y);
+      const w = Math.abs(p2.x - p1.x);
+      const h = Math.abs(p2.y - p1.y);
+
+      ctx.setLineDash([]);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, w, h);
+      ctx.clip();
+
+      const stepPx = Math.max(4, entity.spacing * vp.zoom);
+      ctx.lineWidth = 0.85;
+      ctx.globalAlpha = isGhost ? 0.45 : 0.65;
+      ctx.beginPath();
+      if (entity.pattern === 'ansi31' || entity.pattern === 'cross') {
+        for (let d = -h; d < w + h; d += stepPx) {
+          ctx.moveTo(left + d, top + h);
+          ctx.lineTo(left + d + h, top);
+        }
+      }
+      if (entity.pattern === 'cross') {
+        for (let d = -h; d < w + h; d += stepPx) {
+          ctx.moveTo(left + d, top);
+          ctx.lineTo(left + d + h, top + h);
+        }
+      }
+      if (entity.pattern === 'horizontal') {
+        for (let y = top + stepPx; y < top + h; y += stepPx) {
+          ctx.moveTo(left, y);
+          ctx.lineTo(left + w, y);
+        }
+      }
+      if (entity.pattern === 'vertical') {
+        for (let x = left + stepPx; x < left + w; x += stepPx) {
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, top + h);
+        }
+      }
+      if (entity.pattern === 'dots') {
+        for (let y = top + stepPx / 2; y < top + h; y += stepPx) {
+          for (let x = left + stepPx / 2; x < left + w; x += stepPx) {
+            ctx.rect(x - 0.8, y - 0.8, 1.6, 1.6);
+          }
+        }
+        ctx.fill();
+      } else {
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      if (selected) {
+        ctx.strokeRect(left, top, w, h);
+      } else {
+        ctx.globalAlpha = 0.3;
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(left, top, w, h);
+      }
+      break;
+    }
+
+    case 'dimension': {
+      const ds = dimStyle;
+      const dimLineColor = selected ? '#38BDF8' : (entity.color ?? (ds?.lineColor || baseColor));
+      const dimTextColor = selected ? '#38BDF8' : (ds?.textColor || dimLineColor);
+      const arrowStyle = ds?.arrowStyle ?? 'arrow';
+      const arrowSize = ds?.arrowSize ?? 9;
+      const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
+      const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+      const precision = ds?.precision ?? 2;
+      const showUnit = ds?.showUnit ?? false;
+      const showBox = ds?.showBox ?? true;
+      const extOffset = ds?.extOffset ?? 2;
+      const extExtend = ds?.extExtend ?? 4;
+
+      const g = getDimensionGeometry(entity);
+      const sp1 = worldToScreen({ x: entity.x1, y: entity.y1 }, vp);
+      const sp2 = worldToScreen({ x: entity.x2, y: entity.y2 }, vp);
+      const sd1 = worldToScreen(g.d1, vp);
+      const sd2 = worldToScreen(g.d2, vp);
+      const smid = worldToScreen(g.mid, vp);
+
+      ctx.setLineDash([]);
+      ctx.strokeStyle = dimLineColor;
+      ctx.fillStyle = dimLineColor;
+      ctx.lineWidth = selected ? 1.8 : 1.1;
+
+      // Extension lines with configurable gap & overshoot
+      const drawExt = (orig: Point2D, dimPt: Point2D) => {
+        const ex = dimPt.x - orig.x;
+        const ey = dimPt.y - orig.y;
+        const el = Math.hypot(ex, ey);
+        if (el < 1e-3) return;
+        const ux = ex / el;
+        const uy = ey / el;
+        const startGap = Math.min(extOffset, Math.max(0, el - 1));
+        ctx.beginPath();
+        ctx.moveTo(orig.x + ux * startGap, orig.y + uy * startGap);
+        ctx.lineTo(dimPt.x + ux * extExtend, dimPt.y + uy * extExtend);
+        ctx.stroke();
+      };
+      drawExt(sp1, sd1);
+      drawExt(sp2, sd2);
+
+      // Dimension line
+      ctx.beginPath();
+      ctx.moveTo(sd1.x, sd1.y);
+      ctx.lineTo(sd2.x, sd2.y);
+      ctx.stroke();
+
+      // Configurable dimension arrowheads (Arrow / Architectural Tick / Dot / None)
+      const ang = Math.atan2(sd2.y - sd1.y, sd2.x - sd1.x);
+      const spanPx = Math.hypot(sd2.x - sd1.x, sd2.y - sd1.y);
+      const aLen = Math.min(arrowSize, Math.max(4, spanPx * 0.3));
+      const drawMarker = (tip: Point2D, dir: number) => {
+        if (arrowStyle === 'none') return;
+        if (arrowStyle === 'tick') {
+          const half = Math.max(4, aLen * 0.6);
+          const tickAng = ang + Math.PI / 4;
+          ctx.save();
+          ctx.lineWidth = selected ? 2.2 : 1.8;
+          ctx.beginPath();
+          ctx.moveTo(tip.x - Math.cos(tickAng) * half, tip.y - Math.sin(tickAng) * half);
+          ctx.lineTo(tip.x + Math.cos(tickAng) * half, tip.y + Math.sin(tickAng) * half);
+          ctx.stroke();
+          ctx.restore();
+        } else if (arrowStyle === 'dot') {
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, Math.max(2, aLen * 0.3), 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(tip.x, tip.y);
+          ctx.lineTo(tip.x - aLen * Math.cos(dir - 0.32), tip.y - aLen * Math.sin(dir - 0.32));
+          ctx.lineTo(tip.x - aLen * Math.cos(dir + 0.32), tip.y - aLen * Math.sin(dir + 0.32));
+          ctx.closePath();
+          ctx.fill();
+        }
+      };
+      drawMarker(sd1, ang + Math.PI);
+      drawMarker(sd2, ang);
+
+      // Dimension text styled directly from Dimension Setup
+      const numStr = formatNumber(g.value, precision);
+      const label = entity.textOverride ?? (showUnit && unitLabel ? `${numStr} ${unitLabel}` : numStr);
+      const fontPx = ds ? Math.max(8, Math.min(36, ds.fontSizePx)) : Math.max(11, Math.min(18, entity.textHeight * vp.zoom));
+      ctx.save();
+      ctx.translate(smid.x, smid.y);
+      let textAng = ang;
+      if (textAng > Math.PI / 2 || textAng < -Math.PI / 2) textAng += Math.PI;
+      ctx.rotate(textAng);
+      ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
+      const tw = ctx.measureText(label).width;
+      if (showBox) {
+        ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.96)' : 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = dimLineColor;
+        ctx.lineWidth = 0.9;
+        ctx.fillRect(-tw / 2 - 4, -fontPx / 2 - 2, tw + 8, fontPx + 4);
+        ctx.strokeRect(-tw / 2 - 4, -fontPx / 2 - 2, tw + 8, fontPx + 4);
+      } else {
+        ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.85)' : 'rgba(33, 40, 48, 0.85)';
+        ctx.fillRect(-tw / 2 - 2, -fontPx / 2 - 1, tw + 4, fontPx + 2);
+      }
+      ctx.fillStyle = dimTextColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+      break;
+    }
+
+    case 'radial_dim': {
+      const ds = dimStyle;
+      const dimLineColor = selected ? '#38BDF8' : (entity.color ?? (ds?.lineColor || baseColor));
+      const dimTextColor = selected ? '#38BDF8' : (ds?.textColor || dimLineColor);
+      const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
+      const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+      const precision = ds?.precision ?? 2;
+      const showUnit = ds?.showUnit ?? false;
+      const arrowSize = ds?.arrowSize ?? 9;
+
+      const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
+      const edgeW = {
+        x: entity.cx + entity.r * Math.cos(entity.angle),
+        y: entity.cy + entity.r * Math.sin(entity.angle),
+      };
+      const edgeS = worldToScreen(edgeW, vp);
+      const oppS = worldToScreen(
+        {
+          x: entity.cx - entity.r * Math.cos(entity.angle),
+          y: entity.cy - entity.r * Math.sin(entity.angle),
+        },
+        vp
+      );
+      const start = entity.isDiameter ? oppS : c;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = dimLineColor;
+      ctx.fillStyle = dimLineColor;
+      ctx.lineWidth = selected ? 1.8 : 1.1;
+
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(edgeS.x, edgeS.y);
+      ctx.stroke();
+
+      const ang = Math.atan2(edgeS.y - start.y, edgeS.x - start.x);
+      if ((ds?.arrowStyle ?? 'arrow') === 'dot') {
+        ctx.beginPath();
+        ctx.arc(edgeS.x, edgeS.y, Math.max(2, arrowSize * 0.3), 0, Math.PI * 2);
+        ctx.fill();
+      } else if ((ds?.arrowStyle ?? 'arrow') !== 'none') {
+        ctx.beginPath();
+        ctx.moveTo(edgeS.x, edgeS.y);
+        ctx.lineTo(edgeS.x - arrowSize * Math.cos(ang - 0.3), edgeS.y - arrowSize * Math.sin(ang - 0.3));
+        ctx.lineTo(edgeS.x - arrowSize * Math.cos(ang + 0.3), edgeS.y - arrowSize * Math.sin(ang + 0.3));
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const unitSuffix = showUnit && unitLabel ? ` ${unitLabel}` : '';
+      const label = entity.isDiameter
+        ? `Ø${formatNumber(entity.r * 2, precision)}${unitSuffix}`
+        : `R${formatNumber(entity.r, precision)}${unitSuffix}`;
+      const fontPx = ds ? Math.max(8, Math.min(36, ds.fontSizePx)) : Math.max(9, Math.min(18, entity.textHeight * vp.zoom));
+      const labelPos = {
+        x: (start.x + edgeS.x) / 2,
+        y: (start.y + edgeS.y) / 2,
+      };
+      ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.96)' : 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(labelPos.x - tw / 2 - 3, labelPos.y - fontPx / 2 - 2, tw + 6, fontPx + 4);
+      if (ds?.showBox ?? true) {
+        ctx.strokeStyle = dimLineColor;
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(labelPos.x - tw / 2 - 3, labelPos.y - fontPx / 2 - 2, tw + 6, fontPx + 4);
+      }
+      ctx.fillStyle = dimTextColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, labelPos.x, labelPos.y);
+      break;
+    }
+
+    case 'xline': {
+      const len = 100000;
+      const d = Math.hypot(entity.dx, entity.dy) || 1;
+      const ux = entity.dx / d;
+      const uy = entity.dy / d;
+      const p1 = worldToScreen({ x: entity.x - ux * len, y: entity.y - uy * len }, vp);
+      const p2 = worldToScreen({ x: entity.x + ux * len, y: entity.y + uy * len }, vp);
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      break;
+    }
+
+    case 'ray': {
+      const len = 100000;
+      const d = Math.hypot(entity.dx, entity.dy) || 1;
+      const ux = entity.dx / d;
+      const uy = entity.dy / d;
+      const p1 = worldToScreen({ x: entity.x, y: entity.y }, vp);
+      const p2 = worldToScreen({ x: entity.x + ux * len, y: entity.y + uy * len }, vp);
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      break;
+    }
+
+    case 'spline': {
+      if (entity.points.length < 2) break;
+      const sPts = entity.points.map((pt) => worldToScreen(pt, vp));
+      ctx.beginPath();
+      ctx.moveTo(sPts[0].x, sPts[0].y);
+      if (sPts.length === 2) {
+        ctx.lineTo(sPts[1].x, sPts[1].y);
+      } else {
+        for (let i = 1; i < sPts.length - 1; i++) {
+          const xc = (sPts[i].x + sPts[i + 1].x) / 2;
+          const yc = (sPts[i].y + sPts[i + 1].y) / 2;
+          ctx.quadraticCurveTo(sPts[i].x, sPts[i].y, xc, yc);
+        }
+        const last = sPts[sPts.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
+      ctx.stroke();
+      break;
+    }
+
+    case 'leader': {
+      const s1 = worldToScreen({ x: entity.x1, y: entity.y1 }, vp);
+      const s2 = worldToScreen({ x: entity.x2, y: entity.y2 }, vp);
+      const landing = s2.x >= s1.x ? 18 : -18;
+      ctx.setLineDash([]);
+      ctx.lineWidth = selected ? 1.8 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.lineTo(s2.x + landing, s2.y);
+      ctx.stroke();
+
+      const ang = Math.atan2(s1.y - s2.y, s1.x - s2.x);
+      const aLen = 9;
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s1.x - aLen * Math.cos(ang - 0.32), s1.y - aLen * Math.sin(ang - 0.32));
+      ctx.lineTo(s1.x - aLen * Math.cos(ang + 0.32), s1.y - aLen * Math.sin(ang + 0.32));
+      ctx.closePath();
+      ctx.fill();
+
+      const pxSize = Math.max(9, Math.min(20, entity.textHeight * vp.zoom));
+      ctx.font = `500 ${pxSize}px "IBM Plex Mono", monospace`;
+      ctx.textAlign = s2.x >= s1.x ? 'left' : 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(entity.text, s2.x + landing + (s2.x >= s1.x ? 5 : -5), s2.y);
+      break;
+    }
+
+    case 'angular_dim': {
+      const ds = dimStyle;
+      const dimLineColor = selected ? '#38BDF8' : (entity.color ?? (ds?.lineColor || baseColor));
+      const dimTextColor = selected ? '#38BDF8' : (ds?.textColor || dimLineColor);
+      const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
+      const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+
+      const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
+      const rPx = Math.max(12, entity.radius * vp.zoom);
+      let a1 = Math.atan2(entity.p1y - entity.cy, entity.p1x - entity.cx);
+      let a2 = Math.atan2(entity.p2y - entity.cy, entity.p2x - entity.cx);
+      let sweep = normalizeAngle(a2 - a1);
+      if (sweep > Math.PI) {
+        const tmp = a1;
+        a1 = a2;
+        a2 = tmp;
+        sweep = Math.PI * 2 - sweep;
+      }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = dimLineColor;
+      ctx.lineWidth = selected ? 1.8 : 1.1;
+
+      const s1 = worldToScreen({ x: entity.cx + entity.radius * Math.cos(a1), y: entity.cy + entity.radius * Math.sin(a1) }, vp);
+      const s2 = worldToScreen({ x: entity.cx + entity.radius * Math.cos(a2), y: entity.cy + entity.radius * Math.sin(a2) }, vp);
+      ctx.beginPath();
+      ctx.moveTo(c.x, c.y);
+      ctx.lineTo(s1.x, s1.y);
+      ctx.moveTo(c.x, c.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, rPx, -a1, -a2, true);
+      ctx.stroke();
+
+      const midA = a1 + sweep / 2;
+      const lm = worldToScreen(
+        { x: entity.cx + entity.radius * Math.cos(midA), y: entity.cy + entity.radius * Math.sin(midA) },
+        vp
+      );
+      const label = `${formatNumber(radToDeg(sweep), 1)}°`;
+      const fontPx = ds ? Math.max(8, Math.min(36, ds.fontSizePx)) : Math.max(9, Math.min(18, entity.textHeight * vp.zoom));
+      ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.96)' : 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(lm.x - tw / 2 - 3, lm.y - fontPx / 2 - 2, tw + 6, fontPx + 4);
+      ctx.fillStyle = dimTextColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, lm.x, lm.y);
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+export function renderGrips(
+  ctx: CanvasRenderingContext2D,
+  entities: CadEntity[],
+  vp: ViewportState,
+  activeGrip?: { entityId: string; gripId: string } | null
+) {
+  ctx.save();
+  for (const e of entities) {
+    const grips = getEntityGrips(e);
+    for (const g of grips) {
+      const s = worldToScreen(g.point, vp);
+      const isActive = activeGrip && activeGrip.entityId === g.entityId && activeGrip.gripId === g.gripId;
+      const size = isActive ? 9 : 7;
+      ctx.fillStyle = isActive ? '#F43F5E' : '#0EA5E9';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1;
+      if (g.kind === 'midpoint') {
+        ctx.fillRect(s.x - size * 0.65, s.y - size * 0.35, size * 1.3, size * 0.7);
+        ctx.strokeRect(s.x - size * 0.65, s.y - size * 0.35, size * 1.3, size * 0.7);
+      } else {
+        ctx.fillRect(s.x - size / 2, s.y - size / 2, size, size);
+        ctx.strokeRect(s.x - size / 2, s.y - size / 2, size, size);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+export function renderSnapMarker(ctx: CanvasRenderingContext2D, snap: SnapResult, vp: ViewportState) {
+  const s = worldToScreen(snap.point, vp);
+  const r = 6.5;
+  ctx.save();
+  ctx.strokeStyle = snap.type === 'grid' ? '#38BDF8' : '#22C55E';
+  ctx.lineWidth = 2;
+
+  switch (snap.type) {
+    case 'endpoint':
+      ctx.strokeRect(s.x - r, s.y - r, r * 2, r * 2);
+      break;
+    case 'midpoint':
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y - r - 1);
+      ctx.lineTo(s.x - r - 1, s.y + r);
+      ctx.lineTo(s.x + r + 1, s.y + r);
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    case 'center':
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    case 'quadrant':
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y - r - 1);
+      ctx.lineTo(s.x + r + 1, s.y);
+      ctx.lineTo(s.x, s.y + r + 1);
+      ctx.lineTo(s.x - r - 1, s.y);
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    case 'intersection':
+      ctx.beginPath();
+      ctx.moveTo(s.x - r, s.y - r);
+      ctx.lineTo(s.x + r, s.y + r);
+      ctx.moveTo(s.x + r, s.y - r);
+      ctx.lineTo(s.x - r, s.y + r);
+      ctx.stroke();
+      break;
+    case 'perpendicular':
+      ctx.beginPath();
+      ctx.moveTo(s.x - r, s.y + r);
+      ctx.lineTo(s.x - r, s.y - r);
+      ctx.lineTo(s.x + r, s.y - r);
+      ctx.moveTo(s.x - r, s.y);
+      ctx.lineTo(s.x, s.y);
+      ctx.lineTo(s.x, s.y - r);
+      ctx.stroke();
+      break;
+    case 'grid':
+      ctx.beginPath();
+      ctx.moveTo(s.x - 4, s.y);
+      ctx.lineTo(s.x + 4, s.y);
+      ctx.moveTo(s.x, s.y - 4);
+      ctx.lineTo(s.x, s.y + 4);
+      ctx.stroke();
+      break;
+  }
+
+  // Tiny snap tag label
+  const tag =
+    snap.type === 'endpoint'
+      ? 'Endpoint'
+      : snap.type === 'midpoint'
+        ? 'Midpoint'
+        : snap.type === 'center'
+          ? 'Center'
+          : snap.type === 'quadrant'
+            ? 'Quadrant'
+            : snap.type === 'intersection'
+              ? 'Intersection'
+              : snap.type === 'perpendicular'
+                ? 'Perpendicular'
+                : 'Grid';
+  ctx.font = '500 10px "IBM Plex Mono", monospace';
+  const tw = ctx.measureText(tag).width;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.fillRect(s.x + 10, s.y - 22, tw + 8, 16);
+  ctx.strokeStyle = snap.type === 'grid' ? '#38BDF8' : '#22C55E';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(s.x + 10, s.y - 22, tw + 8, 16);
+  ctx.fillStyle = '#E2E8F0';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(tag, s.x + 14, s.y - 14);
+  ctx.restore();
+}
+
+export function renderPreview(
+  ctx: CanvasRenderingContext2D,
+  preview: PreviewState,
+  vp: ViewportState,
+  doc: CadDocument,
+  settings: DraftingSettings,
+  width: number,
+  height: number
+) {
+  // Polar / Ortho tracking guide ray + crisp angle indicator badge
+  if (preview.polarGuide) {
+    const o = worldToScreen(preview.polarGuide.origin, vp);
+    const dx = Math.cos(preview.polarGuide.angleRad);
+    const dy = -Math.sin(preview.polarGuide.angleRad);
+    const maxLen = Math.hypot(width, height) * 1.5;
+    const guideColor = settings.ortho ? '#38BDF8' : '#22C55E';
+    ctx.save();
+    ctx.strokeStyle = settings.ortho ? 'rgba(56, 189, 248, 0.7)' : 'rgba(34, 197, 94, 0.7)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(o.x, o.y);
+    ctx.lineTo(o.x + dx * maxLen, o.y + dy * maxLen);
+    ctx.stroke();
+
+    const tag = `${settings.ortho ? 'Ortho' : 'Polar'}: ${preview.polarGuide.label}`;
+    ctx.setLineDash([]);
+    ctx.font = '600 10px "IBM Plex Mono", monospace';
+    const tw = ctx.measureText(tag).width;
+    const tx = Math.min(width - tw - 14, Math.max(8, o.x + dx * 64 - tw / 2));
+    const ty = Math.min(height - 24, Math.max(8, o.y + dy * 64 - 22));
+    ctx.fillStyle = settings.paperLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(15, 23, 42, 0.9)';
+    ctx.strokeStyle = guideColor;
+    ctx.lineWidth = 1;
+    ctx.fillRect(tx, ty, tw + 10, 17);
+    ctx.strokeRect(tx, ty, tw + 10, 17);
+    ctx.fillStyle = settings.paperLight ? '#0F172A' : guideColor;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(tag, tx + 5, ty + 8.5);
+    ctx.restore();
+  }
+
+  // Ghost entities (e.g. Move / Copy / Rotate / Mirror / Scale / Offset preview)
+  if (preview.ghostEntities.length) {
+    const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
+    for (const ge of preview.ghostEntities) {
+      renderEntity(ctx, ge, layerMap.get(ge.layerId), vp, {
+        selected: false,
+        showLineWeight: false,
+        paperLight: settings.paperLight,
+        isGhost: true,
+        unitLabel: doc.unit,
+        dimStyle: settings.dimStyle,
+      });
+    }
+  }
+
+  // Ghost entities rendered above; live Dynamic Input handles exact dimensions in AutoCAD 2020 style
+
+  // Selection box (Blue = Window / Left->Right, Green = Crossing / Right->Left)
+  if (preview.selectionBox) {
+    const s1 = worldToScreen(preview.selectionBox.start, vp);
+    const s2 = worldToScreen(preview.selectionBox.end, vp);
+    const isWindow = s2.x >= s1.x;
+    const x = Math.min(s1.x, s2.x);
+    const y = Math.min(s1.y, s2.y);
+    const w = Math.abs(s2.x - s1.x);
+    const h = Math.abs(s2.y - s1.y);
+    ctx.save();
+    ctx.fillStyle = isWindow ? 'rgba(14, 165, 233, 0.16)' : 'rgba(34, 197, 94, 0.16)';
+    ctx.strokeStyle = isWindow ? '#38BDF8' : '#4ADE80';
+    ctx.lineWidth = 1.25;
+    if (!isWindow) ctx.setLineDash([6, 4]);
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  // Tool rubber-band geometry
+  const pts = preview.points;
+  const cur = preview.cursorWorld;
+  const sc = worldToScreen(cur, vp);
+  const accent = settings.paperLight ? '#0284C7' : '#38BDF8';
+  const layerColor =
+    doc.layers.find((l) => l.id === doc.activeLayerId)?.color ?? accent;
+
+  ctx.save();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([5, 4]);
+
+  const isDimTool =
+    preview.tool === 'dim_linear' ||
+    preview.tool === 'dim_aligned' ||
+    preview.tool === 'dim_angular' ||
+    preview.tool === 'measure';
+  const showLiveDims = isDimTool || settings.autoDimension;
+
+  const drawLiveLineDimension = (from: Point2D, to: Point2D, showAngleArc = true) => {
+    const p1 = worldToScreen(from, vp);
+    const p2 = worldToScreen(to, vp);
+    const dxS = p2.x - p1.x;
+    const dyS = p2.y - p1.y;
+    const lenS = Math.hypot(dxS, dyS);
+    const lenW = Math.hypot(to.x - from.x, to.y - from.y);
+    const angW = normalizeAngle(Math.atan2(to.y - from.y, to.x - from.x));
+    const angDeg = radToDeg(angW);
+
+    // Solid bright rubber-band line
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = settings.paperLight ? '#0284C7' : '#38BDF8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+
+    // Start anchor marker (crisp square)
+    ctx.fillStyle = settings.paperLight ? '#FFFFFF' : '#0F172A';
+    ctx.strokeStyle = '#22C55E';
+    ctx.lineWidth = 1.8;
+    ctx.fillRect(p1.x - 4, p1.y - 4, 8, 8);
+    ctx.strokeRect(p1.x - 4, p1.y - 4, 8, 8);
+
+    // Current endpoint dot
+    ctx.fillStyle = '#38BDF8';
+    ctx.beginPath();
+    ctx.arc(p2.x, p2.y, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Only draw live dimension lines, arrows, and labels when Dimension/Measure tool is active or Auto Dim is enabled
+    if (showLiveDims && lenS > 18) {
+      // Offset live dimension line perpendicular to segment
+      const nx = -dyS / lenS;
+      const ny = dxS / lenS;
+      const off = -28;
+      const d1 = { x: p1.x + nx * off, y: p1.y + ny * off };
+      const d2 = { x: p2.x + nx * off, y: p2.y + ny * off };
+      const extDir = off >= 0 ? 1 : -1;
+
+      ctx.strokeStyle = settings.paperLight ? 'rgba(2, 132, 199, 0.72)' : 'rgba(74, 222, 128, 0.8)';
+      ctx.fillStyle = settings.paperLight ? '#0284C7' : '#4ADE80';
+      ctx.lineWidth = 1;
+
+      // Extension lines
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x + nx * 4 * extDir, p1.y + ny * 4 * extDir);
+      ctx.lineTo(d1.x + nx * 5 * extDir, d1.y + ny * 5 * extDir);
+      ctx.moveTo(p2.x + nx * 4 * extDir, p2.y + ny * 4 * extDir);
+      ctx.lineTo(d2.x + nx * 5 * extDir, d2.y + ny * 5 * extDir);
+      ctx.stroke();
+
+      // Main dimension line
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(d1.x, d1.y);
+      ctx.lineTo(d2.x, d2.y);
+      ctx.stroke();
+
+      // Arrowheads
+      const dirA = Math.atan2(d2.y - d1.y, d2.x - d1.x);
+      const aLen = Math.min(8, Math.max(4, lenS * 0.16));
+      const drawArrow = (tip: Point2D, dir: number) => {
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(tip.x - aLen * Math.cos(dir - 0.34), tip.y - aLen * Math.sin(dir - 0.34));
+        ctx.lineTo(tip.x - aLen * Math.cos(dir + 0.34), tip.y - aLen * Math.sin(dir + 0.34));
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawArrow(d1, dirA + Math.PI);
+      drawArrow(d2, dirA);
+
+      // Length badge centered on live dimension line (honors Dimension Setup font/size/precision/color)
+      const ds = settings.dimStyle;
+      const lenText =
+        preview.dynamicLength !== undefined && preview.dynamicLength !== ''
+          ? `${preview.dynamicLength} ${doc.unit}`
+          : ds?.showUnit === false
+            ? `${formatNumber(lenW, ds.precision)}`
+            : `${formatNumber(lenW, ds?.precision ?? 2)} ${doc.unit}`;
+      const mid = { x: (d1.x + d2.x) / 2, y: (d1.y + d2.y) / 2 };
+      const liveFontPx = ds ? Math.max(10, Math.min(26, ds.fontSizePx)) : 11;
+      const liveFontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
+      const liveFontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+      ctx.font = `${liveFontWeight} ${liveFontPx}px "${liveFontFamily}", sans-serif`;
+      const tw = ctx.measureText(lenText).width;
+      const lenFocused = preview.dynamicField === 'length' || !!preview.dynamicLength;
+      ctx.fillStyle = lenFocused
+        ? '#0EA5E9'
+        : settings.paperLight
+          ? 'rgba(255, 255, 255, 0.94)'
+          : 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeStyle = lenFocused
+        ? '#E0F2FE'
+        : ds?.lineColor || (settings.paperLight ? '#0284C7' : '#4ADE80');
+      ctx.lineWidth = 1.1;
+      ctx.fillRect(mid.x - tw / 2 - 6, mid.y - liveFontPx / 2 - 4, tw + 12, liveFontPx + 8);
+      ctx.strokeRect(mid.x - tw / 2 - 6, mid.y - liveFontPx / 2 - 4, tw + 12, liveFontPx + 8);
+      ctx.fillStyle = lenFocused
+        ? '#FFFFFF'
+        : ds?.textColor || (settings.paperLight ? '#0F172A' : '#86EFAC');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lenText, mid.x, mid.y);
+    }
+
+    // Horizontal reference ray + angle arc (only when Dimension/Measure tool or Auto Dim is active)
+    if (showLiveDims && showAngleArc && lenS > 28) {
+      const arcR = Math.min(48, Math.max(22, lenS * 0.36));
+      ctx.strokeStyle = settings.paperLight ? 'rgba(100, 116, 139, 0.55)' : 'rgba(148, 163, 184, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p1.x + arcR + 14, p1.y);
+      ctx.stroke();
+
+      // Arc sweeping CCW from +X axis to line direction
+      ctx.setLineDash([]);
+      ctx.strokeStyle = settings.paperLight ? '#D97706' : '#FACC15';
+      ctx.beginPath();
+      ctx.arc(p1.x, p1.y, arcR, 0, -angW, true);
+      ctx.stroke();
+
+      const midAng = angW / 2;
+      const ax = p1.x + (arcR + 18) * Math.cos(midAng);
+      const ay = p1.y - (arcR + 18) * Math.sin(midAng);
+      const angText =
+        preview.dynamicAngle !== undefined && preview.dynamicAngle !== ''
+          ? `${preview.dynamicAngle}°`
+          : `${formatNumber(angDeg, 1)}°`;
+      const angFocused = preview.dynamicField === 'angle' || !!preview.dynamicAngle;
+      ctx.font = '600 10px "IBM Plex Mono", monospace';
+      const atw = ctx.measureText(angText).width;
+      ctx.fillStyle = angFocused
+        ? '#D97706'
+        : settings.paperLight
+          ? 'rgba(255, 255, 255, 0.92)'
+          : 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeStyle = angFocused ? '#FEF3C7' : '#FACC15';
+      ctx.lineWidth = 1;
+      ctx.fillRect(ax - atw / 2 - 4, ay - 8, atw + 8, 16);
+      ctx.strokeRect(ax - atw / 2 - 4, ay - 8, atw + 8, 16);
+      ctx.fillStyle = angFocused ? '#FFFFFF' : settings.paperLight ? '#92400E' : '#FDE047';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(angText, ax, ay);
+    }
+
+    ctx.restore();
+  };
+
+  if (preview.tool === 'line' && pts.length >= 1) {
+    drawLiveLineDimension(pts[pts.length - 1], cur, true);
+  } else if (preview.tool === 'measure' && pts.length >= 1) {
+    drawLiveLineDimension(pts[0], cur, true);
+  } else if ((preview.tool === 'move' || preview.tool === 'copy' || preview.tool === 'mirror') && pts.length >= 1) {
+    const p1 = worldToScreen(pts[0], vp);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(sc.x, sc.y);
+    ctx.stroke();
+  } else if (preview.tool === 'polyline' && pts.length >= 1) {
+    ctx.setLineDash([]);
+    ctx.strokeStyle = layerColor;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    const s0 = worldToScreen(pts[0], vp);
+    ctx.moveTo(s0.x, s0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const si = worldToScreen(pts[i], vp);
+      ctx.lineTo(si.x, si.y);
+    }
+    ctx.stroke();
+
+    drawLiveLineDimension(pts[pts.length - 1], cur, true);
+  } else if ((preview.tool === 'rect' || preview.tool === 'hatch') && pts.length >= 1) {
+    const p1 = worldToScreen(pts[0], vp);
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.6;
+    const rx = Math.min(p1.x, sc.x);
+    const ry = Math.min(p1.y, sc.y);
+    const rw = Math.abs(sc.x - p1.x);
+    const rh = Math.abs(sc.y - p1.y);
+    ctx.fillStyle = settings.paperLight ? 'rgba(2, 132, 199, 0.06)' : 'rgba(56, 189, 248, 0.08)';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeRect(rx, ry, rw, rh);
+
+    // Live Width & Height labels on Rectangle edges only when Auto Dim is explicitly enabled
+    if (showLiveDims) {
+      const wWorld = Math.abs(cur.x - pts[0].x);
+      const hWorld = Math.abs(cur.y - pts[0].y);
+      ctx.font = '600 10px "IBM Plex Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const drawEdgeBadge = (bx: number, by: number, txt: string) => {
+        const tw = ctx.measureText(txt).width;
+        ctx.fillStyle = settings.paperLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.9)';
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx - tw / 2 - 4, by - 8, tw + 8, 16);
+        ctx.strokeRect(bx - tw / 2 - 4, by - 8, tw + 8, 16);
+        ctx.fillStyle = settings.paperLight ? '#0F172A' : '#E0F2FE';
+        ctx.fillText(txt, bx, by);
+      };
+      if (rw > 34) drawEdgeBadge(rx + rw / 2, ry - 14, formatNumber(wWorld, 2));
+      if (rh > 26) drawEdgeBadge(rx + rw + 28, ry + rh / 2, formatNumber(hWorld, 2));
+    }
+  } else if (preview.tool === 'circle' && pts.length >= 1) {
+    const is2P = preview.circleMode === '2p';
+    const centerW = is2P ? { x: (pts[0].x + cur.x) / 2, y: (pts[0].y + cur.y) / 2 } : pts[0];
+    const rW = is2P ? Math.hypot(cur.x - pts[0].x, cur.y - pts[0].y) / 2 : Math.hypot(cur.x - pts[0].x, cur.y - pts[0].y);
+    const c = worldToScreen(centerW, vp);
+    const r = rW * vp.zoom;
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    if (showLiveDims) {
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      const sStart = worldToScreen(pts[0], vp);
+      ctx.moveTo(is2P ? sStart.x : c.x, is2P ? sStart.y : c.y);
+      ctx.lineTo(sc.x, sc.y);
+      ctx.stroke();
+      drawLiveLineDimension(pts[0], cur, false);
+    }
+  } else if ((preview.tool === 'xline' || preview.tool === 'ray') && pts.length >= 1) {
+    const dx = cur.x - pts[0].x;
+    const dy = cur.y - pts[0].y;
+    const d = Math.hypot(dx, dy) || 1;
+    const ux = dx / d;
+    const uy = dy / d;
+    const far = 50000;
+    const p1 = preview.tool === 'xline'
+      ? worldToScreen({ x: pts[0].x - ux * far, y: pts[0].y - uy * far }, vp)
+      : worldToScreen(pts[0], vp);
+    const p2 = worldToScreen({ x: pts[0].x + ux * far, y: pts[0].y + uy * far }, vp);
+    ctx.setLineDash([8, 5]);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+  } else if (preview.tool === 'spline' && pts.length >= 1) {
+    const allPts = [...pts, cur].map((pt) => worldToScreen(pt, vp));
+    ctx.setLineDash([]);
+    ctx.strokeStyle = layerColor;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(allPts[0].x, allPts[0].y);
+    if (allPts.length === 2) {
+      ctx.lineTo(allPts[1].x, allPts[1].y);
+    } else {
+      for (let i = 1; i < allPts.length - 1; i++) {
+        ctx.quadraticCurveTo(allPts[i].x, allPts[i].y, (allPts[i].x + allPts[i + 1].x) / 2, (allPts[i].y + allPts[i + 1].y) / 2);
+      }
+      ctx.lineTo(allPts[allPts.length - 1].x, allPts[allPts.length - 1].y);
+    }
+    ctx.stroke();
+  } else if (preview.tool === 'revcloud' && pts.length >= 1) {
+    const rcPts = buildRevcloudPoints(pts[0].x, pts[0].y, cur.x, cur.y);
+    if (rcPts.length > 2) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = layerColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      const s0 = worldToScreen(rcPts[0], vp);
+      ctx.moveTo(s0.x, s0.y);
+      for (let i = 1; i < rcPts.length; i++) {
+        const si = worldToScreen(rcPts[i], vp);
+        ctx.lineTo(si.x, si.y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } else if (preview.tool === 'leader' && pts.length >= 1) {
+    const p1 = worldToScreen(pts[0], vp);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(sc.x, sc.y);
+    ctx.lineTo(sc.x + (sc.x >= p1.x ? 18 : -18), sc.y);
+    ctx.stroke();
+  } else if (preview.tool === 'measure_area' && pts.length >= 1) {
+    ctx.setLineDash([5, 4]);
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.14)';
+    ctx.strokeStyle = '#4ADE80';
+    ctx.beginPath();
+    const s0 = worldToScreen(pts[0], vp);
+    ctx.moveTo(s0.x, s0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const si = worldToScreen(pts[i], vp);
+      ctx.lineTo(si.x, si.y);
+    }
+    ctx.lineTo(sc.x, sc.y);
+    if (pts.length >= 2) ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (preview.tool === 'polygon' && pts.length >= 1) {
+    const r = Math.hypot(cur.x - pts[0].x, cur.y - pts[0].y);
+    const rot = Math.atan2(cur.y - pts[0].y, cur.x - pts[0].x);
+    const verts = getPolygonVertices({
+      id: 'p',
+      layerId: doc.activeLayerId,
+      type: 'polygon',
+      cx: pts[0].x,
+      cy: pts[0].y,
+      r,
+      sides: settings.polygonSides,
+      rotation: rot,
+    });
+    if (verts.length >= 3) {
+      ctx.beginPath();
+      const s0 = worldToScreen(verts[0], vp);
+      ctx.moveTo(s0.x, s0.y);
+      for (let i = 1; i < verts.length; i++) {
+        const si = worldToScreen(verts[i], vp);
+        ctx.lineTo(si.x, si.y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } else if (preview.tool === 'ellipse' && pts.length >= 1) {
+    const c = worldToScreen(pts[0], vp);
+    const rx = Math.abs(cur.x - pts[0].x) * vp.zoom;
+    const ry = Math.abs(cur.y - pts[0].y) * vp.zoom;
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (preview.tool === 'arc') {
+    if (pts.length === 1) {
+      drawLiveLineDimension(pts[0], cur, true);
+    } else if (pts.length === 2) {
+      const arc = arcFromThreePoints(pts[0], pts[1], cur);
+      if (arc) {
+        const c = worldToScreen({ x: arc.cx, y: arc.cy }, vp);
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, arc.r * vp.zoom, -arc.startAngle, -arc.endAngle, true);
+        ctx.stroke();
+      }
+    }
+  } else if (preview.tool === 'dim_angular') {
+    if (pts.length === 1) {
+      drawLiveLineDimension(pts[0], cur, false);
+    } else if (pts.length === 2) {
+      renderEntity(
+        ctx,
+        {
+          id: 'ang_prev',
+          layerId: doc.activeLayerId,
+          type: 'angular_dim',
+          cx: pts[0].x,
+          cy: pts[0].y,
+          p1x: pts[1].x,
+          p1y: pts[1].y,
+          p2x: cur.x,
+          p2y: cur.y,
+          radius: Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) * 0.65),
+          textHeight: settings.textHeight,
+        },
+        doc.layers.find((l) => l.id === doc.activeLayerId),
+        vp,
+        {
+          selected: false,
+          showLineWeight: false,
+          paperLight: settings.paperLight,
+          isGhost: true,
+          unitLabel: doc.unit,
+          dimStyle: settings.dimStyle,
+        }
+      );
+    }
+  } else if (preview.tool === 'dim_linear' || preview.tool === 'dim_aligned') {
+    if (pts.length === 1) {
+      drawLiveLineDimension(pts[0], cur, false);
+    } else if (pts.length === 2) {
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dx = Math.abs(cur.x - (p1.x + p2.x) / 2);
+      const dy = Math.abs(cur.y - (p1.y + p2.y) / 2);
+      const orientation: 'aligned' | 'horizontal' | 'vertical' =
+        preview.tool === 'dim_aligned'
+          ? 'aligned'
+          : Math.abs(p2.y - p1.y) < 1e-4 ? 'horizontal' : Math.abs(p2.x - p1.x) < 1e-4 ? 'vertical' : dx > dy ? 'vertical' : 'horizontal';
+      renderEntity(
+        ctx,
+        {
+          id: 'dim_prev',
+          layerId: doc.activeLayerId,
+          type: 'dimension',
+          x1: p1.x,
+          y1: p1.y,
+          x2: p2.x,
+          y2: p2.y,
+          offsetX: cur.x,
+          offsetY: cur.y,
+          orientation,
+          textHeight: settings.textHeight,
+        },
+        doc.layers.find((l) => l.id === doc.activeLayerId),
+        vp,
+        {
+          selected: false,
+          showLineWeight: false,
+          paperLight: settings.paperLight,
+          isGhost: true,
+          unitLabel: doc.unit,
+          dimStyle: settings.dimStyle,
+        }
+      );
+    }
+  }
+  ctx.restore();
+
+  // Authentic AutoCAD 2020 Dynamic Input Boxes near cursor (shown when DYN is enabled or while actively typing a value)
+  const isActivelyTyping = Boolean(preview.dynamicLength || preview.dynamicAngle);
+  if ((settings.dynamicInput || isActivelyTyping) && preview.tool !== 'select' && preview.tool !== 'pan') {
+    ctx.save();
+    ctx.font = '500 11px "IBM Plex Mono", monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    const drawBox = (x: number, y: number, text: string, active: boolean, dark = settings.paperLight) => {
+      const tw = ctx.measureText(text).width;
+      const bw = Math.max(38, tw + 12);
+      const bh = 20;
+      ctx.fillStyle = active
+        ? '#2563EB'
+        : dark
+          ? 'rgba(255,255,255,0.96)'
+          : '#2C3440';
+      ctx.strokeStyle = active
+        ? '#93C5FD'
+        : dark
+          ? '#64748B'
+          : '#606D80';
+      ctx.lineWidth = 1;
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeRect(x, y, bw, bh);
+      ctx.fillStyle = active ? '#FFFFFF' : dark ? '#0F172A' : '#E6EAF0';
+      ctx.fillText(text, x + 6, y + bh / 2);
+      return bw;
+    };
+
+    const bxBase = Math.min(width - 240, Math.max(10, sc.x + 18));
+    const byBase = Math.min(height - 34, Math.max(10, sc.y + 18));
+
+    if (pts.length === 0) {
+      // Stage 0: show cursor coordinate prompt boxes when DYN is enabled
+      const promptShort =
+        preview.tool === 'line'
+          ? 'First point:'
+          : preview.tool === 'rect'
+            ? 'First corner:'
+            : preview.tool === 'circle'
+              ? 'Center:'
+              : preview.tool === 'polyline'
+                ? 'Start point:'
+                : preview.tool === 'arc'
+                  ? 'Start point:'
+                  : preview.tool === 'polygon'
+                    ? 'Center:'
+                    : preview.tool === 'ellipse'
+                      ? 'Center:'
+                      : preview.tool === 'dim_linear' || preview.tool === 'dim_aligned'
+                        ? 'Select line / pt:'
+                        : 'Cursor:';
+      const w0 = drawBox(bxBase, byBase, promptShort, false);
+      const w1 = drawBox(bxBase + w0 + 4, byBase, formatNumber(cur.x, 1), false);
+      drawBox(bxBase + w0 + w1 + 8, byBase, formatNumber(cur.y, 1), false);
+    } else {
+      const base = pts[pts.length - 1];
+      const d = Math.hypot(cur.x - base.x, cur.y - base.y);
+      const aDeg = radToDeg(normalizeAngle(Math.atan2(cur.y - base.y, cur.x - base.x)));
+      const wVal = Math.abs(cur.x - base.x);
+      const hVal = Math.abs(cur.y - base.y);
+
+      if (preview.tool === 'rect' || preview.tool === 'hatch') {
+        const fW = preview.dynamicLength ? preview.dynamicLength : formatNumber(wVal, 2);
+        const fH = preview.dynamicAngle ? preview.dynamicAngle : formatNumber(hVal, 2);
+        const w0 = drawBox(bxBase, byBase, 'Corner:', false);
+        const w1 = drawBox(bxBase + w0 + 4, byBase, fW, preview.dynamicField === 'length');
+        drawBox(bxBase + w0 + w1 + 8, byBase, fH, preview.dynamicField === 'angle');
+      } else if (preview.tool === 'circle') {
+        const isDia = preview.circleMode === 'diameter';
+        const val = preview.dynamicLength ? preview.dynamicLength : formatNumber(isDia ? d * 2 : d, 2);
+        const w0 = drawBox(bxBase, byBase, isDia ? 'Diameter:' : 'Radius:', false);
+        drawBox(bxBase + w0 + 4, byBase, val, true);
+      } else if (preview.tool === 'line' || preview.tool === 'polyline') {
+        const lPart = preview.dynamicLength ? preview.dynamicLength : formatNumber(d, 2);
+        const aPart = preview.dynamicAngle ? `${preview.dynamicAngle}°` : `${formatNumber(aDeg, 1)}°`;
+        const w0 = drawBox(bxBase, byBase, 'Next:', false);
+        const w1 = drawBox(bxBase + w0 + 4, byBase, lPart, preview.dynamicField === 'length');
+        drawBox(bxBase + w0 + w1 + 8, byBase, aPart, preview.dynamicField === 'angle');
+      } else if (preview.tool === 'polygon') {
+        drawBox(bxBase, byBase, `Radius: ${formatNumber(d, 2)}`, true);
+      } else if (preview.tool === 'ellipse') {
+        drawBox(bxBase, byBase, `${formatNumber(wVal, 2)} × ${formatNumber(hVal, 2)}`, false);
+      } else if (preview.tool === 'rotate') {
+        drawBox(bxBase, byBase, `Angle: ${preview.dynamicLength || formatNumber(aDeg, 1)}°`, true);
+      } else if (preview.tool === 'scale') {
+        drawBox(bxBase, byBase, `Scale: ${preview.dynamicLength || '1.0'}`, true);
+      } else {
+        drawBox(bxBase, byBase, `${formatNumber(d, 2)} ${doc.unit}  ∠ ${formatNumber(aDeg, 1)}°`, false);
+      }
+    }
+    ctx.restore();
+  }
+
+  // OSNAP marker
+  if (preview.snap) {
+    renderSnapMarker(ctx, preview.snap, vp);
+  }
+}
+
+export function renderCrosshair(
+  _ctx: CanvasRenderingContext2D,
+  _screenPt: Point2D,
+  _width: number,
+  _height: number,
+  _showPickbox: boolean,
+  _paperLight: boolean
+) {
+  // Full-screen plus-shape crosshair lines intentionally disabled per user preference.
+}

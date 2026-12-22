@@ -1,0 +1,2003 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  ArrowRight,
+  Box,
+  ChevronDown,
+  Circle,
+  CircleDot,
+  ClipboardPaste,
+  Cloud,
+  Compass,
+  Copy,
+  CornerUpRight,
+  Dot,
+  Download,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  FlipHorizontal2,
+  FolderOpen,
+  Grid,
+  Hand,
+  Hexagon,
+  Layers,
+  LayoutGrid,
+  Link2,
+  Lock,
+  LogOut,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Moon,
+  MousePointer2,
+  Move,
+  Paintbrush,
+  PanelRight,
+  PenTool,
+  Plus,
+  Printer,
+  Redo2,
+  RotateCw,
+  Ruler,
+  Save,
+  Scaling,
+  Scissors,
+  Slash,
+  Spline,
+  Square,
+  Sun,
+  Trash2,
+  Triangle,
+  Type,
+  Undo2,
+  Ungroup,
+  Unlock,
+  Upload,
+  User,
+  Waypoints,
+  X,
+} from 'lucide-react';
+import {
+  ACI_COLORS,
+  DIM_FONT_FAMILIES,
+  LINE_TYPES,
+  LINE_WEIGHTS,
+  type BlockId,
+  type CadLayer,
+  type DimArrowStyle,
+  type DimFontFamily,
+  type DraftingSettings,
+  type DrawingUnit,
+  type HatchPattern,
+  type LineType,
+  type RibbonTabId,
+  type ToolId,
+} from '../cad/types';
+import { CAD_BLOCKS } from '../cad/blocks';
+import { CAD_TEMPLATES } from '../cad/templates';
+import type { LocalUser } from '../auth/localAuth';
+
+interface TopRibbonProps {
+  docName: string;
+  docUnit: DrawingUnit;
+  onChangeUnit: (unit: DrawingUnit) => void;
+  onRenameDoc: (name: string) => void;
+  activeTool: ToolId;
+  onSelectTool: (tool: ToolId) => void;
+  activeBlock: BlockId;
+  onSelectBlock: (block: BlockId) => void;
+  circleMode: 'radius' | 'diameter' | '2p';
+  onSetCircleMode: (mode: 'radius' | 'diameter' | '2p') => void;
+  dimRadiusMode: 'radius' | 'diameter';
+  onSetDimRadiusMode: (mode: 'radius' | 'diameter') => void;
+  layers: CadLayer[];
+  activeLayerId: string;
+  onSetActiveLayer: (layerId: string) => void;
+  onUpdateLayer: (layerId: string, patch: Partial<CadLayer>) => void;
+  activeColor: string;
+  onApplyColor: (hex: string) => void;
+  onOpenLayersTab: () => void;
+  settings: DraftingSettings;
+  onUpdateSettings: (patch: Partial<DraftingSettings>) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  hasSelection: boolean;
+  hasEntities: boolean;
+  hasClipboard: boolean;
+  onCut: () => void;
+  onCopyClipboard: () => void;
+  onPaste: () => void;
+  onExplode: () => void;
+  onJoin: () => void;
+  onArrayRect: () => void;
+  onDeleteSelection: () => void;
+  onClearScreen: () => void;
+  onSelectAll: () => void;
+  onZoomExtents: () => void;
+  onZoomBy: (factor: number) => void;
+  onNewDrawing: () => void;
+  onLoadTemplate: (templateId: string) => void;
+  onImportClick: () => void;
+  onExportDXF: () => void;
+  onExportSVG: () => void;
+  onExportPNG: () => void;
+  onExportJSON: () => void;
+  paperLight: boolean;
+  onTogglePaperLight: () => void;
+  showInspector: boolean;
+  onToggleInspector: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+  currentUser: LocalUser | null;
+  onOpenAuth: (tab: 'login' | 'register') => void;
+  onLogout: () => void;
+}
+
+const RIBBON_TABS: Array<{ id: RibbonTabId; label: string }> = [
+  { id: 'home', label: 'Home' },
+  { id: 'insert', label: 'Insert' },
+  { id: 'annotate', label: 'Annotate' },
+  { id: 'parametric', label: 'Parametric' },
+  { id: 'view', label: 'View' },
+  { id: 'manage', label: 'Manage' },
+  { id: 'output', label: 'Output' },
+];
+
+export const TopRibbon: React.FC<TopRibbonProps> = ({
+  docName,
+  docUnit,
+  onChangeUnit,
+  onRenameDoc,
+  activeTool,
+  onSelectTool,
+  activeBlock,
+  onSelectBlock,
+  circleMode,
+  onSetCircleMode,
+  dimRadiusMode,
+  onSetDimRadiusMode,
+  layers,
+  activeLayerId,
+  onSetActiveLayer,
+  onUpdateLayer,
+  activeColor,
+  onApplyColor,
+  onOpenLayersTab,
+  settings,
+  onUpdateSettings,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  hasSelection,
+  hasEntities,
+  hasClipboard,
+  onCut,
+  onCopyClipboard,
+  onPaste,
+  onExplode,
+  onJoin,
+  onArrayRect,
+  onDeleteSelection,
+  onClearScreen,
+  onSelectAll,
+  onZoomExtents,
+  onZoomBy,
+  onNewDrawing,
+  onLoadTemplate,
+  onImportClick,
+  onExportDXF,
+  onExportSVG,
+  onExportPNG,
+  onExportJSON,
+  paperLight,
+  onTogglePaperLight,
+  showInspector,
+  onToggleInspector,
+  isFullscreen,
+  onToggleFullscreen,
+  currentUser,
+  onOpenAuth,
+  onLogout,
+}) => {
+  const [activeTab, setActiveTab] = useState<RibbonTabId>('home');
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [circleMenuOpen, setCircleMenuOpen] = useState(false);
+  const [layerMenuOpen, setLayerMenuOpen] = useState(false);
+  const [circleMenuPos, setCircleMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [layerMenuPos, setLayerMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(docName);
+
+  const appMenuRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const circleMenuRef = useRef<HTMLDivElement>(null);
+  const layerMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setDraftName(docName);
+  }, [docName]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (appMenuRef.current && !appMenuRef.current.contains(target)) setAppMenuOpen(false);
+      if (accountMenuRef.current && !accountMenuRef.current.contains(target)) setAccountMenuOpen(false);
+      if (circleMenuRef.current && !circleMenuRef.current.contains(target)) setCircleMenuOpen(false);
+      if (layerMenuRef.current && !layerMenuRef.current.contains(target)) setLayerMenuOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const commitName = () => {
+    setEditingName(false);
+    const trimmed = draftName.trim();
+    if (trimmed && trimmed !== docName) onRenameDoc(trimmed);
+    else setDraftName(docName);
+  };
+
+  const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0];
+  const dwgTabLabel = docName.toLowerCase().endsWith('.dlc') ? docName : `${docName}.dlc`;
+
+  const BigBtn: React.FC<{
+    active?: boolean;
+    disabled?: boolean;
+    label: string;
+    shortcut?: string;
+    icon: React.ReactNode;
+    onClick: () => void;
+    subCaret?: boolean;
+  }> = ({ active, disabled, label, shortcut, icon, onClick, subCaret }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      className={`flex flex-col items-center justify-center min-w-[46px] h-[64px] px-1.5 rounded-[2px] border transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+        active
+          ? 'bg-[#2C4B72] border-[#4A90D9] text-white shadow-inner'
+          : 'border-transparent text-[#DCE2EA] hover:bg-[#495363] hover:border-[#606B7E]'
+      }`}
+    >
+      <div className="flex items-center justify-center w-7 h-7">{icon}</div>
+      <span className="text-[10.5px] leading-[12px] mt-0.5 text-center whitespace-nowrap flex items-center gap-0.5">
+        {label}
+        {subCaret && <ChevronDown className="w-2.5 h-2.5 opacity-75" />}
+      </span>
+    </button>
+  );
+
+  const MiniBtn: React.FC<{
+    active?: boolean;
+    disabled?: boolean;
+    label: string;
+    shortcut?: string;
+    icon: React.ReactNode;
+    onClick: () => void;
+  }> = ({ active, disabled, label, shortcut, icon, onClick }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      className={`flex items-center gap-1.5 px-1.5 h-[20px] rounded-[2px] border text-[10.5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+        active
+          ? 'bg-[#2C4B72] border-[#4A90D9] text-white'
+          : 'border-transparent text-[#DCE2EA] hover:bg-[#495363] hover:border-[#606B7E]'
+      }`}
+    >
+      <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">{icon}</span>
+      <span>{label}</span>
+    </button>
+  );
+
+  const Panel: React.FC<{ title: string; children: React.ReactNode; last?: boolean }> = ({
+    title,
+    children,
+    last,
+  }) => (
+    <div className={`flex flex-col h-full px-2 ${last ? '' : 'border-r border-[#2B313B]'}`}>
+      <div className="flex-1 flex items-center gap-0.5 py-1">{children}</div>
+      <div className="h-[17px] flex items-center justify-center text-[10px] text-[#B8C0CC] tracking-wide bg-[#323A46]/60 -mx-2 px-2 border-t border-[#434D5D]/60 select-none whitespace-nowrap">
+        {title}
+      </div>
+    </div>
+  );
+
+  return (
+    <header className="flex flex-col shrink-0 z-30 select-none">
+      {/* Row 1: DraftLine CAD Title Bar + Quick Access Toolbar */}
+      <div className="h-[32px] bg-[#222831] border-b border-[#181D24] px-1.5 flex items-center justify-between gap-2">
+        {/* Left: Original DraftLine Badge + Quick Access Toolbar */}
+        <div className="flex items-center gap-1 min-w-0">
+          <div className="relative" ref={appMenuRef}>
+            <button
+              type="button"
+              onClick={() => setAppMenuOpen((v) => !v)}
+              title="DraftLine CAD Menu"
+              className="w-[30px] h-[26px] rounded-[2px] bg-gradient-to-b from-[#0EA5E9] to-[#0369A1] hover:from-[#38BDF8] hover:to-[#0284C7] flex items-center justify-center text-white font-bold text-sm shadow-sm border border-[#075985] cursor-pointer"
+            >
+              D
+            </button>
+            {appMenuOpen && (
+              <div className="absolute left-0 top-[30px] w-56 bg-[#2F3742] border border-[#4D5869] shadow-2xl py-1 z-50 text-xs text-[#E6EAF0]">
+                <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8] border-b border-[#404A58]">
+                  DraftLine CAD — File
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNewDrawing();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <FilePlus2 className="w-4 h-4 text-[#60A5FA]" />
+                  <span>New Drawing</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onImportClick();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <FolderOpen className="w-4 h-4 text-[#FACC15]" />
+                  <span>Open / Import (.dxf, .json)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportJSON();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <Save className="w-4 h-4 text-[#4ADE80]" />
+                  <span>Save Project (.json)</span>
+                </button>
+                <div className="my-1 border-t border-[#404A58]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportDXF();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Download className="w-4 h-4 text-[#38BDF8]" />
+                    Export Vector DXF
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.dxf</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportSVG();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Download className="w-4 h-4 text-[#A78BFA]" />
+                    Export Vector SVG
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.svg</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPNG();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Printer className="w-4 h-4 text-[#E2E8F0]" />
+                    Plot Image (PNG)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.png</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-0.5 pl-1">
+            <button
+              type="button"
+              onClick={onNewDrawing}
+              title="New (Ctrl+N)"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onImportClick}
+              title="Open / Import DXF or JSON"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onExportJSON}
+              title="Save Project (.json)"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onExportDXF}
+              title="Save As DXF"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onExportPNG}
+              title="Plot to PNG"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-[#3B4452] mx-1" />
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo (Ctrl+Z)"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo (Ctrl+Y)"
+              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="hidden lg:flex items-center ml-2 pl-2 border-l border-[#3B4452]">
+            <span className="text-[10.5px] text-[#CBD5E1] bg-[#2D3540] border border-[#424C5C] rounded-[2px] px-2 py-0.5 flex items-center gap-1">
+              Drafting &amp; Annotation
+            </span>
+          </div>
+        </div>
+
+        {/* Center: DraftLine CAD Title */}
+        <div className="hidden md:flex items-center gap-1.5 text-[11.5px] text-[#CBD5E1] min-w-0">
+          <span className="text-[#94A3B8]">DraftLine CAD</span>
+          <span className="text-[#64748B]">—</span>
+          {editingName ? (
+            <input
+              type="text"
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              onBlur={commitName}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitName();
+                if (e.key === 'Escape') {
+                  setDraftName(docName);
+                  setEditingName(false);
+                }
+              }}
+              autoFocus
+              className="bg-[#1A1F26] border border-[#4A90D9] rounded-[2px] px-1.5 py-0 text-[11px] text-white focus:outline-none w-44"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEditingName(true)}
+              title="Click to rename drawing"
+              className="font-medium text-[#E2E8F0] hover:text-white truncate max-w-[240px] cursor-pointer"
+            >
+              [{dwgTabLabel}]
+            </button>
+          )}
+        </div>
+
+        {/* Right: Account, Export, Light/Dark Paper, Full Screen & Properties toggle */}
+        <div className="flex items-center gap-1 shrink-0">
+          <div className="relative" ref={accountMenuRef}>
+            {currentUser ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setAccountMenuOpen((v) => !v)}
+                  title={`Signed in as ${currentUser.email}`}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] bg-[#2D3644] hover:bg-[#3A4557] border border-[#4D5C70] text-[#E6EAF0] cursor-pointer max-w-[160px]"
+                >
+                  <User className="w-3 h-3 text-[#38BDF8] shrink-0" />
+                  <span className="truncate">{currentUser.name}</span>
+                  <ChevronDown className="w-2.5 h-2.5 text-[#94A3B8] shrink-0" />
+                </button>
+                {accountMenuOpen && (
+                  <div className="absolute right-0 top-[28px] w-56 bg-[#2F3742] border border-[#4D5869] shadow-2xl py-1 z-50 text-xs text-[#E6EAF0] rounded-[2px]">
+                    <div className="px-3 py-2 border-b border-[#404A58]">
+                      <div className="font-semibold text-white truncate">{currentUser.name}</div>
+                      <div className="text-[10.5px] text-[#94A3B8] truncate">{currentUser.email}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenAuth('register');
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[#2C4B72] text-left cursor-pointer"
+                    >
+                      <User className="w-3.5 h-3.5 text-[#38BDF8]" />
+                      <span>Switch / Register Account</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onLogout();
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[#7F1D1D] text-[#FCA5A5] hover:text-white text-left cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Logout</span>
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('login')}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] bg-[#2D3644] hover:bg-[#3A4557] border border-[#4D5C70] text-[#E6EAF0] cursor-pointer"
+                >
+                  <User className="w-3 h-3 text-[#38BDF8]" />
+                  <span>Login</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('register')}
+                  className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] bg-[#0EA5E9] hover:bg-[#0284C7] border border-[#38BDF8]/60 text-white font-medium cursor-pointer"
+                >
+                  <span>Register</span>
+                </button>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onExportDXF}
+            className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] bg-[#2C4B72] hover:bg-[#365D8D] border border-[#4A90D9] text-white cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            <span>Export DXF</span>
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePaperLight}
+            title={paperLight ? 'Switch to dark Model background' : 'Switch to light Paper background'}
+            className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+          >
+            {paperLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            title={isFullscreen ? 'Exit Full Screen (Esc)' : 'Full Screen (Maximize)'}
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] text-[10.5px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Full Screen'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleInspector}
+            title="Toggle Properties Palette (Ctrl+1)"
+            className={`p-1 rounded-[2px] cursor-pointer ${
+              showInspector ? 'bg-[#2C4B72] text-white' : 'text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white'
+            }`}
+          >
+            <PanelRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Ribbon Tab Strip */}
+      <div className="h-[24px] bg-[#2C333E] border-b border-[#444F60] px-2 flex items-end gap-0.5 overflow-x-auto cad-scroll">
+        {RIBBON_TABS.map((t) => {
+          const active = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`px-3 h-[21px] text-[11px] rounded-t-[2px] transition-colors whitespace-nowrap shrink-0 cursor-pointer border border-b-0 ${
+                active
+                  ? 'bg-[#3B4453] border-[#525E71] text-white font-medium relative top-[1px]'
+                  : 'border-transparent text-[#B8C2CF] hover:text-white hover:bg-[#353E4B]'
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Row 3: Authentic AutoCAD 2020 Ribbon Content */}
+      <div className="h-[88px] bg-[#3B4453] border-b border-[#222831] flex items-stretch overflow-x-auto cad-scroll">
+        {activeTab === 'home' && (
+          <>
+            {/* DRAW PANEL */}
+            <Panel title="Draw">
+              <BigBtn
+                active={activeTool === 'line'}
+                label="Line"
+                shortcut="L"
+                icon={<Minus className="w-6 h-6 -rotate-45 text-[#E2E8F0]" />}
+                onClick={() => onSelectTool('line')}
+              />
+              <BigBtn
+                active={activeTool === 'polyline'}
+                label="Polyline"
+                shortcut="PL"
+                icon={<Waypoints className="w-5 h-5 text-[#60A5FA]" />}
+                onClick={() => onSelectTool('polyline')}
+              />
+
+              {/* Circle Split Button with Center, Radius / Center, Diameter dropdown */}
+              <div className="relative" ref={circleMenuRef}>
+                <div
+                  className={`flex flex-col items-center justify-center min-w-[48px] h-[64px] px-1 rounded-[2px] border transition-colors ${
+                    activeTool === 'circle'
+                      ? 'bg-[#2C4B72] border-[#4A90D9] text-white'
+                      : 'border-transparent text-[#DCE2EA] hover:bg-[#495363] hover:border-[#606B7E]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectTool('circle')}
+                    title={circleMode === 'diameter' ? 'Circle: Center, Diameter (C)' : 'Circle: Center, Radius (C)'}
+                    className="flex flex-col items-center justify-center cursor-pointer"
+                  >
+                    <Circle className="w-5 h-5 text-[#38BDF8]" />
+                    <span className="text-[10px] leading-[12px] mt-0.5">
+                      {circleMode === 'diameter' ? 'Circle Ø' : 'Circle'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      const r = e.currentTarget.parentElement?.getBoundingClientRect();
+                      if (r) setCircleMenuPos({ left: r.left, top: r.bottom + 2 });
+                      setCircleMenuOpen((v) => !v);
+                    }}
+                    title="Circle options"
+                    className="flex items-center justify-center w-full h-3 hover:text-white cursor-pointer"
+                  >
+                    <ChevronDown className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+                {circleMenuOpen && circleMenuPos && (
+                  <div
+                    style={{ left: circleMenuPos.left, top: circleMenuPos.top }}
+                    className="fixed w-44 bg-[#2D3540] border border-[#525E71] shadow-2xl py-1 z-[100] text-[11px] text-[#E6EAF0]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetCircleMode('radius');
+                        onSelectTool('circle');
+                        setCircleMenuOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 flex items-center gap-2 hover:bg-[#2C4B72] text-left cursor-pointer ${
+                        circleMode === 'radius' ? 'text-[#38BDF8] font-medium' : ''
+                      }`}
+                    >
+                      <Circle className="w-3.5 h-3.5" />
+                      <span>Center, Radius</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetCircleMode('diameter');
+                        onSelectTool('circle');
+                        setCircleMenuOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 flex items-center gap-2 hover:bg-[#2C4B72] text-left cursor-pointer ${
+                        circleMode === 'diameter' ? 'text-[#38BDF8] font-medium' : ''
+                      }`}
+                    >
+                      <CircleDot className="w-3.5 h-3.5" />
+                      <span>Center, Diameter</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetCircleMode('2p');
+                        onSelectTool('circle');
+                        setCircleMenuOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 flex items-center gap-2 hover:bg-[#2C4B72] text-left cursor-pointer ${
+                        circleMode === '2p' ? 'text-[#38BDF8] font-medium' : ''
+                      }`}
+                    >
+                      <Circle className="w-3.5 h-3.5 stroke-dashed" />
+                      <span>2-Point</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <BigBtn
+                active={activeTool === 'arc'}
+                label="Arc"
+                shortcut="A"
+                icon={<Compass className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('arc')}
+              />
+
+              <div className="flex flex-col justify-center gap-0.5 pl-0.5">
+                <MiniBtn
+                  active={activeTool === 'rect'}
+                  label="Rectangle"
+                  shortcut="REC"
+                  icon={<Square className="w-3.5 h-3.5 text-[#38BDF8]" />}
+                  onClick={() => onSelectTool('rect')}
+                />
+                <MiniBtn
+                  active={activeTool === 'polygon'}
+                  label="Polygon"
+                  shortcut="POL"
+                  icon={<Hexagon className="w-3.5 h-3.5 text-[#E2E8F0]" />}
+                  onClick={() => onSelectTool('polygon')}
+                />
+                <MiniBtn
+                  active={activeTool === 'hatch'}
+                  label="Hatch"
+                  shortcut="H"
+                  icon={<Grid className="w-3.5 h-3.5 text-[#94A3B8]" />}
+                  onClick={() => onSelectTool('hatch')}
+                />
+              </div>
+
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'ellipse'}
+                  label="Ellipse"
+                  shortcut="EL"
+                  icon={<PenTool className="w-3.5 h-3.5 text-[#E2E8F0]" />}
+                  onClick={() => onSelectTool('ellipse')}
+                />
+                <MiniBtn
+                  active={activeTool === 'point'}
+                  label="Point"
+                  shortcut="PO"
+                  icon={<Dot className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('point')}
+                />
+                <MiniBtn
+                  active={activeTool === 'spline'}
+                  label="Spline"
+                  shortcut="SPL"
+                  icon={<Spline className="w-3.5 h-3.5 text-[#38BDF8]" />}
+                  onClick={() => onSelectTool('spline')}
+                />
+              </div>
+
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'xline'}
+                  label="XLine"
+                  shortcut="XL"
+                  icon={<Slash className="w-3.5 h-3.5 text-[#94A3B8]" />}
+                  onClick={() => onSelectTool('xline')}
+                />
+                <MiniBtn
+                  active={activeTool === 'ray'}
+                  label="Ray"
+                  shortcut="RAY"
+                  icon={<ArrowRight className="w-3.5 h-3.5 text-[#94A3B8]" />}
+                  onClick={() => onSelectTool('ray')}
+                />
+                <MiniBtn
+                  active={activeTool === 'revcloud'}
+                  label="Revcloud"
+                  shortcut="REVCLOUD"
+                  icon={<Cloud className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('revcloud')}
+                />
+              </div>
+            </Panel>
+
+            {/* MODIFY PANEL */}
+            <Panel title="Modify">
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'move'}
+                  label="Move"
+                  shortcut="M"
+                  icon={<Move className="w-3.5 h-3.5 text-[#60A5FA]" />}
+                  onClick={() => onSelectTool('move')}
+                />
+                <MiniBtn
+                  active={activeTool === 'copy'}
+                  label="Copy"
+                  shortcut="CO"
+                  icon={<Copy className="w-3.5 h-3.5 text-[#E2E8F0]" />}
+                  onClick={() => onSelectTool('copy')}
+                />
+                <MiniBtn
+                  active={activeTool === 'trim'}
+                  label="Trim"
+                  shortcut="TR"
+                  icon={<Scissors className="w-3.5 h-3.5 text-[#F87171]" />}
+                  onClick={() => onSelectTool('trim')}
+                />
+              </div>
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'rotate'}
+                  label="Rotate"
+                  shortcut="RO"
+                  icon={<RotateCw className="w-3.5 h-3.5 text-[#4ADE80]" />}
+                  onClick={() => onSelectTool('rotate')}
+                />
+                <MiniBtn
+                  active={activeTool === 'mirror'}
+                  label="Mirror"
+                  shortcut="MI"
+                  icon={<FlipHorizontal2 className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('mirror')}
+                />
+                <MiniBtn
+                  active={activeTool === 'extend'}
+                  label="Extend"
+                  shortcut="EX"
+                  icon={<CornerUpRight className="w-3.5 h-3.5 text-[#4ADE80]" />}
+                  onClick={() => onSelectTool('extend')}
+                />
+              </div>
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'scale'}
+                  label="Scale"
+                  shortcut="SC"
+                  icon={<Scaling className="w-3.5 h-3.5 text-[#38BDF8]" />}
+                  onClick={() => onSelectTool('scale')}
+                />
+                <MiniBtn
+                  active={activeTool === 'offset'}
+                  label="Offset"
+                  shortcut="O"
+                  icon={<Layers className="w-3.5 h-3.5 text-[#38BDF8]" />}
+                  onClick={() => onSelectTool('offset')}
+                />
+                <MiniBtn
+                  active={activeTool === 'fillet'}
+                  label="Fillet"
+                  shortcut="F"
+                  icon={<Compass className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('fillet')}
+                />
+              </div>
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'chamfer'}
+                  label="Chamfer"
+                  shortcut="CHA"
+                  icon={<Triangle className="w-3.5 h-3.5 text-[#FB923C]" />}
+                  onClick={() => onSelectTool('chamfer')}
+                />
+                <MiniBtn
+                  active={activeTool === 'break_ent'}
+                  label="Break"
+                  shortcut="BR"
+                  icon={<Slash className="w-3.5 h-3.5 text-[#F87171]" />}
+                  onClick={() => onSelectTool('break_ent')}
+                />
+                <MiniBtn
+                  disabled={!hasSelection}
+                  label="Array"
+                  shortcut="AR"
+                  icon={<LayoutGrid className="w-3.5 h-3.5 text-[#38BDF8]" />}
+                  onClick={onArrayRect}
+                />
+              </div>
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  disabled={!hasSelection}
+                  label="Explode"
+                  shortcut="X"
+                  icon={<Ungroup className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={onExplode}
+                />
+                <MiniBtn
+                  disabled={!hasSelection}
+                  label="Join"
+                  shortcut="J"
+                  icon={<Link2 className="w-3.5 h-3.5 text-[#4ADE80]" />}
+                  onClick={onJoin}
+                />
+                <MiniBtn
+                  label="Select All"
+                  shortcut="Ctrl+A"
+                  icon={<Maximize2 className="w-3.5 h-3.5 text-[#94A3B8]" />}
+                  onClick={onSelectAll}
+                />
+              </div>
+              <BigBtn
+                disabled={!hasSelection}
+                label="Delete"
+                shortcut="Erase Selected (Del / E)"
+                icon={<Trash2 className={`w-5 h-5 ${hasSelection ? 'text-[#F87171]' : 'text-[#94A3B8]'}`} />}
+                onClick={onDeleteSelection}
+              />
+              <BigBtn
+                disabled={!hasEntities}
+                label="Clear All"
+                shortcut="Delete everything on screen (Undo with Ctrl+Z)"
+                icon={<Trash2 className={`w-5 h-5 ${hasEntities ? 'text-[#FCA5A5]' : 'text-[#64748B]'}`} />}
+                onClick={onClearScreen}
+              />
+            </Panel>
+
+            {/* ANNOTATION PANEL */}
+            <Panel title="Annotation">
+              <BigBtn
+                active={activeTool === 'text'}
+                label="Text"
+                shortcut="T"
+                icon={<Type className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={() => onSelectTool('text')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_linear'}
+                label="Dimension"
+                shortcut="DIM"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => onSelectTool('dim_linear')}
+              />
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'dim_aligned'}
+                  label="Aligned"
+                  shortcut="DAL"
+                  icon={<Ruler className="w-3.5 h-3.5 text-[#4ADE80] -rotate-45" />}
+                  onClick={() => onSelectTool('dim_aligned')}
+                />
+                <MiniBtn
+                  active={activeTool === 'dim_angular'}
+                  label="Angular"
+                  shortcut="DAN"
+                  icon={<Triangle className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('dim_angular')}
+                />
+                <MiniBtn
+                  active={activeTool === 'leader'}
+                  label="Leader"
+                  shortcut="LE"
+                  icon={<CornerUpRight className="w-3.5 h-3.5 text-[#38BDF8]" />}
+                  onClick={() => onSelectTool('leader')}
+                />
+              </div>
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'dim_radius' && dimRadiusMode === 'radius'}
+                  label="Radius"
+                  shortcut="DRA"
+                  icon={<CircleDot className="w-3.5 h-3.5 text-[#4ADE80]" />}
+                  onClick={() => {
+                    onSetDimRadiusMode('radius');
+                    onSelectTool('dim_radius');
+                  }}
+                />
+                <MiniBtn
+                  active={activeTool === 'dim_radius' && dimRadiusMode === 'diameter'}
+                  label="Diameter"
+                  shortcut="DDI"
+                  icon={<Circle className="w-3.5 h-3.5 text-[#4ADE80]" />}
+                  onClick={() => {
+                    onSetDimRadiusMode('diameter');
+                    onSelectTool('dim_radius');
+                  }}
+                />
+                <MiniBtn
+                  active={activeTool === 'measure_area'}
+                  label="Area"
+                  shortcut="AA"
+                  icon={<Square className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('measure_area')}
+                />
+              </div>
+            </Panel>
+
+            {/* LAYERS PANEL (Authentic AutoCAD 2020) */}
+            <Panel title="Layers">
+              <BigBtn
+                label="Layer Props"
+                icon={<Layers className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onOpenLayersTab}
+              />
+              <div className="flex flex-col justify-center gap-1 min-w-[156px]">
+                <div className="relative" ref={layerMenuRef}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setLayerMenuPos({ left: Math.min(window.innerWidth - 232, r.left), top: r.bottom + 2 });
+                      setLayerMenuOpen((v) => !v);
+                    }}
+                    className="w-full h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] hover:border-[#6E7D94] rounded-[2px] flex items-center justify-between gap-1.5 text-[10.5px] text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-[1px] border border-white/30 shrink-0"
+                        style={{ backgroundColor: activeLayer?.color ?? '#fff' }}
+                      />
+                      <span className="truncate">{activeLayer?.name ?? '0'}</span>
+                    </span>
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
+                  </button>
+                  {layerMenuOpen && layerMenuPos && (
+                    <div
+                      style={{ left: layerMenuPos.left, top: layerMenuPos.top }}
+                      className="fixed w-56 max-h-60 overflow-y-auto cad-scroll bg-[#282F3A] border border-[#525E71] shadow-2xl py-1 z-[100]"
+                    >
+                      {layers.map((ly) => (
+                        <div
+                          key={ly.id}
+                          className={`px-2 py-1 flex items-center gap-1.5 text-[11px] hover:bg-[#2C4B72] ${
+                            ly.id === activeLayerId ? 'bg-[#2C4B72]/60 text-white font-medium' : 'text-[#CBD5E1]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onUpdateLayer(ly.id, { visible: !ly.visible })}
+                            className="p-0.5 text-[#94A3B8] hover:text-white cursor-pointer"
+                            title={ly.visible ? 'Turn off layer' : 'Turn on layer'}
+                          >
+                            {ly.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-50" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateLayer(ly.id, { locked: !ly.locked })}
+                            className="p-0.5 text-[#94A3B8] hover:text-white cursor-pointer"
+                            title={ly.locked ? 'Unlock layer' : 'Lock layer'}
+                          >
+                            {ly.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3 opacity-60" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetActiveLayer(ly.id);
+                              setLayerMenuOpen(false);
+                            }}
+                            className="flex-1 flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-[1px] border border-white/25 shrink-0"
+                              style={{ backgroundColor: ly.color }}
+                            />
+                            <span className="truncate">{ly.name}</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => activeLayer && onUpdateLayer(activeLayer.id, { visible: !activeLayer.visible })}
+                    title="Toggle active layer visibility"
+                    className="flex-1 h-[20px] px-1.5 bg-[#2B323D] hover:bg-[#495363] border border-[#495466] rounded-[2px] flex items-center justify-center gap-1 text-[10px] text-[#CBD5E1] cursor-pointer"
+                  >
+                    {activeLayer?.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-60" />}
+                    <span>{activeLayer?.visible ? 'On' : 'Off'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => activeLayer && onUpdateLayer(activeLayer.id, { locked: !activeLayer.locked })}
+                    title="Lock/Unlock active layer"
+                    className="flex-1 h-[20px] px-1.5 bg-[#2B323D] hover:bg-[#495363] border border-[#495466] rounded-[2px] flex items-center justify-center gap-1 text-[10px] text-[#CBD5E1] cursor-pointer"
+                  >
+                    {activeLayer?.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3" />}
+                    <span>{activeLayer?.locked ? 'Lock' : 'Open'}</span>
+                  </button>
+                </div>
+              </div>
+            </Panel>
+
+            {/* PROPERTIES PANEL */}
+            <Panel title="Properties">
+              <div className="flex flex-col justify-center gap-1 min-w-[132px]">
+                <div className="flex items-center gap-1">
+                  <input
+                    type="color"
+                    value={activeColor}
+                    onChange={(e) => onApplyColor(e.target.value)}
+                    title={hasSelection ? 'Change color of selected line/object' : 'Pick drawing color for new lines'}
+                    className="w-5 h-[19px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer shrink-0"
+                  />
+                  <select
+                    value={activeColor}
+                    onChange={(e) => onApplyColor(e.target.value)}
+                    title={hasSelection ? 'Selected Object Color' : 'Active Layer Color (New Lines)'}
+                    className="flex-1 h-[19px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-[#E2E8F0] cursor-pointer"
+                  >
+                    {!ACI_COLORS.some((c) => c.hex.toLowerCase() === activeColor.toLowerCase()) && (
+                      <option value={activeColor}>Custom {activeColor.toUpperCase()}</option>
+                    )}
+                    {ACI_COLORS.map((c) => (
+                      <option key={c.hex} value={c.hex}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <select
+                  value={activeLayer?.lineWeight ?? 0.25}
+                  onChange={(e) => activeLayer && onUpdateLayer(activeLayer.id, { lineWeight: Number(e.target.value) })}
+                  title="Active Layer Lineweight"
+                  className="h-[19px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-[#E2E8F0] cursor-pointer"
+                >
+                  {LINE_WEIGHTS.map((w) => (
+                    <option key={w} value={w}>
+                      {w.toFixed(2)} mm
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={activeLayer?.lineType ?? 'continuous'}
+                  onChange={(e) => activeLayer && onUpdateLayer(activeLayer.id, { lineType: e.target.value as LineType })}
+                  title="Active Layer Linetype"
+                  className="h-[19px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-[#E2E8F0] cursor-pointer"
+                >
+                  {LINE_TYPES.map((lt) => (
+                    <option key={lt.id} value={lt.id}>
+                      {lt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <BigBtn
+                active={activeTool === 'match_prop'}
+                label="Match"
+                shortcut="Match Properties (MA)"
+                icon={<Paintbrush className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('match_prop')}
+              />
+            </Panel>
+
+            {/* CLIPBOARD PANEL */}
+            <Panel title="Clipboard">
+              <BigBtn
+                disabled={!hasClipboard}
+                label="Paste"
+                shortcut="Ctrl+V"
+                icon={<ClipboardPaste className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onPaste}
+              />
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  disabled={!hasSelection}
+                  label="Cut"
+                  shortcut="Ctrl+X"
+                  icon={<Scissors className="w-3.5 h-3.5 text-[#F87171]" />}
+                  onClick={onCut}
+                />
+                <MiniBtn
+                  disabled={!hasSelection}
+                  label="Copy"
+                  shortcut="Ctrl+C"
+                  icon={<Copy className="w-3.5 h-3.5 text-[#E2E8F0]" />}
+                  onClick={onCopyClipboard}
+                />
+                <MiniBtn
+                  active={activeTool === 'select'}
+                  label="Select"
+                  shortcut="Esc"
+                  icon={<MousePointer2 className="w-3.5 h-3.5 text-[#4ADE80]" />}
+                  onClick={() => onSelectTool('select')}
+                />
+              </div>
+            </Panel>
+
+            {/* UTILITIES PANEL */}
+            <Panel title="Utilities" last>
+              <BigBtn
+                active={activeTool === 'pan'}
+                label="Pan"
+                shortcut="Space"
+                icon={<Hand className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={() => onSelectTool('pan')}
+              />
+              <BigBtn
+                label="Extents"
+                shortcut="Z"
+                icon={<Maximize2 className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onZoomExtents}
+              />
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn
+                  active={activeTool === 'measure'}
+                  label="Measure"
+                  shortcut="DI"
+                  icon={<Compass className="w-3.5 h-3.5 text-[#FACC15]" />}
+                  onClick={() => onSelectTool('measure')}
+                />
+                <MiniBtn
+                  label="Zoom In"
+                  icon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={() => onZoomBy(1.25)}
+                />
+                <MiniBtn
+                  label="Zoom Out"
+                  icon={<Minus className="w-3.5 h-3.5" />}
+                  onClick={() => onZoomBy(0.8)}
+                />
+              </div>
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'insert' && (
+          <>
+            <Panel title="Block">
+              {CAD_BLOCKS.map((blk) => (
+                <BigBtn
+                  key={blk.id}
+                  active={activeTool === 'block_insert' && activeBlock === blk.id}
+                  label={blk.label.split(' ')[0]}
+                  shortcut={`Insert ${blk.label}: ${blk.desc}`}
+                  icon={<Box className="w-5 h-5 text-[#4ADE80]" />}
+                  onClick={() => {
+                    onSelectBlock(blk.id);
+                    onSelectTool('block_insert');
+                  }}
+                />
+              ))}
+            </Panel>
+            <Panel title="Reference">
+              <BigBtn
+                label="Import DXF"
+                icon={<Upload className="w-5 h-5 text-[#FACC15]" />}
+                onClick={onImportClick}
+              />
+              <BigBtn
+                label="New Blank"
+                icon={<FilePlus2 className="w-5 h-5 text-[#60A5FA]" />}
+                onClick={onNewDrawing}
+              />
+            </Panel>
+            <Panel title="Templates" last>
+              {CAD_TEMPLATES.map((tpl) => (
+                <BigBtn
+                  key={tpl.id}
+                  label={tpl.title.split(' ')[0]}
+                  icon={<FolderOpen className="w-5 h-5 text-[#38BDF8]" />}
+                  onClick={() => onLoadTemplate(tpl.id)}
+                />
+              ))}
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'annotate' && (
+          <>
+            <Panel title="Text & Leaders">
+              <BigBtn
+                active={activeTool === 'text'}
+                label="Single Text"
+                shortcut="T"
+                icon={<Type className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={() => onSelectTool('text')}
+              />
+              <BigBtn
+                active={activeTool === 'leader'}
+                label="Leader"
+                shortcut="LE"
+                icon={<CornerUpRight className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={() => onSelectTool('leader')}
+              />
+            </Panel>
+            <Panel title="Dimensions" last>
+              <BigBtn
+                active={activeTool === 'dim_linear'}
+                label="Linear Dim"
+                shortcut="DIM"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => onSelectTool('dim_linear')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_aligned'}
+                label="Aligned"
+                shortcut="DAL"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80] -rotate-45" />}
+                onClick={() => onSelectTool('dim_aligned')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_angular'}
+                label="Angular"
+                shortcut="DAN"
+                icon={<Triangle className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('dim_angular')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_radius' && dimRadiusMode === 'radius'}
+                label="Radius"
+                shortcut="DRA"
+                icon={<CircleDot className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => {
+                  onSetDimRadiusMode('radius');
+                  onSelectTool('dim_radius');
+                }}
+              />
+              <BigBtn
+                active={activeTool === 'dim_radius' && dimRadiusMode === 'diameter'}
+                label="Diameter"
+                shortcut="DDI"
+                icon={<Circle className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => {
+                  onSetDimRadiusMode('diameter');
+                  onSelectTool('dim_radius');
+                }}
+              />
+              <BigBtn
+                active={activeTool === 'measure'}
+                label="Distance"
+                shortcut="DI"
+                icon={<Compass className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('measure')}
+              />
+              <BigBtn
+                active={activeTool === 'measure_area'}
+                label="Area"
+                shortcut="AA"
+                icon={<Square className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('measure_area')}
+              />
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'parametric' && (
+          <>
+            <Panel title="Drafting Constraints">
+              <BigBtn
+                active={settings.ortho}
+                label="Ortho"
+                shortcut="F8"
+                icon={<Square className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={() => onUpdateSettings({ ortho: !settings.ortho })}
+              />
+              <BigBtn
+                active={settings.polar}
+                label="Polar"
+                shortcut="F10"
+                icon={<Compass className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => onUpdateSettings({ polar: !settings.polar })}
+              />
+              <BigBtn
+                active={settings.osnap}
+                label="OSnap"
+                shortcut="F3"
+                icon={<Dot className="w-6 h-6 text-[#4ADE80]" />}
+                onClick={() => onUpdateSettings({ osnap: !settings.osnap })}
+              />
+              <BigBtn
+                active={settings.gridSnap}
+                label="Grid Snap"
+                shortcut="F9"
+                icon={<Grid className="w-5 h-5 text-[#60A5FA]" />}
+                onClick={() => onUpdateSettings({ gridSnap: !settings.gridSnap })}
+              />
+            </Panel>
+            <Panel title="Polar Angle">
+              <label className="flex flex-col gap-1 px-1 text-[10px] text-[#CBD5E1]">
+                <span>Increment</span>
+                <select
+                  value={settings.polarAngleDeg}
+                  onChange={(e) => onUpdateSettings({ polarAngleDeg: Number(e.target.value) })}
+                  className="h-[22px] px-2 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[11px] font-mono text-white cursor-pointer"
+                >
+                  {[15, 30, 45, 90].map((a) => (
+                    <option key={a} value={a}>{a}°</option>
+                  ))}
+                </select>
+              </label>
+            </Panel>
+            <Panel title="OSnap Modes" last>
+              <div className="grid grid-cols-3 gap-x-3 gap-y-1 px-1 text-[10.5px] text-[#DCE2EA]">
+                {(
+                  [
+                    ['endpoint', 'Endpoint'],
+                    ['midpoint', 'Midpoint'],
+                    ['center', 'Center'],
+                    ['quadrant', 'Quadrant'],
+                    ['intersection', 'Intersect'],
+                    ['perpendicular', 'Perp'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-1 cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={settings.osnapModes[key]}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          osnapModes: { ...settings.osnapModes, [key]: e.target.checked },
+                        })
+                      }
+                      className="accent-[#38BDF8]"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'view' && (
+          <>
+            <Panel title="Viewport">
+              <BigBtn
+                label="Zoom Fit"
+                shortcut="Z"
+                icon={<Maximize2 className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onZoomExtents}
+              />
+              <div className="flex flex-col justify-center gap-0.5">
+                <MiniBtn label="Zoom In" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => onZoomBy(1.25)} />
+                <MiniBtn label="Zoom Out" icon={<Minus className="w-3.5 h-3.5" />} onClick={() => onZoomBy(0.8)} />
+              </div>
+              <BigBtn
+                active={activeTool === 'pan'}
+                label="Pan"
+                icon={<Hand className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={() => onSelectTool('pan')}
+              />
+              <BigBtn
+                active={settings.showGrid}
+                label="Grid"
+                shortcut="F7"
+                icon={<Grid className="w-5 h-5 text-[#94A3B8]" />}
+                onClick={() => onUpdateSettings({ showGrid: !settings.showGrid })}
+              />
+              <BigBtn
+                active={paperLight}
+                label="Paper Bg"
+                icon={paperLight ? <Moon className="w-5 h-5 text-[#FACC15]" /> : <Sun className="w-5 h-5 text-[#FACC15]" />}
+                onClick={onTogglePaperLight}
+              />
+              <BigBtn
+                active={isFullscreen}
+                label={isFullscreen ? 'Exit Full' : 'Full Scrn'}
+                icon={isFullscreen ? <Minimize2 className="w-5 h-5 text-[#38BDF8]" /> : <Maximize2 className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onToggleFullscreen}
+              />
+            </Panel>
+            <Panel title="Palettes" last>
+              <BigBtn
+                active={showInspector}
+                label="Properties"
+                shortcut="Ctrl+1"
+                icon={<PanelRight className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onToggleInspector}
+              />
+              <BigBtn
+                label="Layers"
+                icon={<Layers className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onOpenLayersTab}
+              />
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'manage' && (
+          <>
+            <Panel title="Display">
+              <BigBtn
+                active={settings.showLineWeight}
+                label="Lineweight"
+                icon={<Minus className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={() => onUpdateSettings({ showLineWeight: !settings.showLineWeight })}
+              />
+              <BigBtn
+                active={settings.dynamicInput}
+                label="Dyn Input"
+                shortcut="F12"
+                icon={<Type className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={() => onUpdateSettings({ dynamicInput: !settings.dynamicInput })}
+              />
+              <BigBtn
+                active={settings.autoDimension}
+                label="Auto Dim"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => onUpdateSettings({ autoDimension: !settings.autoDimension })}
+              />
+            </Panel>
+            <Panel title="Color & Text">
+              <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
+                <span className="leading-none">
+                  {hasSelection ? 'Selected Color' : 'Line Color'}
+                </span>
+                <div className="grid grid-cols-5 gap-1">
+                  {['#FFFFFF', '#FF4D4D', '#FACC15', '#4ADE80', '#22D3EE', '#60A5FA', '#E879F9', '#FB923C', '#111827'].map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => onApplyColor(hex)}
+                      title={`Set color ${hex}`}
+                      style={{ backgroundColor: hex }}
+                      className={`w-[16px] h-[16px] rounded-[2px] border cursor-pointer ${
+                        activeColor.toLowerCase() === hex.toLowerCase()
+                          ? 'border-white ring-1 ring-[#38BDF8] scale-110'
+                          : 'border-[#525E71] hover:border-white'
+                      }`}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={activeColor}
+                    onChange={(e) => onApplyColor(e.target.value)}
+                    title="Pick any custom color"
+                    className="w-[16px] h-[16px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                  />
+                </div>
+              </div>
+              <BigBtn
+                active={activeTool === 'text'}
+                label="Text"
+                shortcut="T"
+                icon={<Type className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={() => onSelectTool('text')}
+              />
+              <BigBtn
+                active={activeTool === 'leader'}
+                label="Leader"
+                shortcut="LE"
+                icon={<CornerUpRight className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={() => onSelectTool('leader')}
+              />
+            </Panel>
+            <Panel title="Dimension Setup">
+              <BigBtn
+                active={activeTool === 'dim_linear'}
+                label="Point to Point"
+                shortcut="DIM"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => {
+                  if (settings.dimClickMode !== '2point') {
+                    onUpdateSettings({ dimClickMode: '2point' });
+                  }
+                  onSelectTool('dim_linear');
+                }}
+              />
+              <BigBtn
+                active={activeTool === 'dim_aligned'}
+                label="Aligned"
+                shortcut="DAL"
+                icon={<Ruler className="w-5 h-5 text-[#38BDF8] -rotate-45" />}
+                onClick={() => onSelectTool('dim_aligned')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_radius'}
+                label="Radius / Dia"
+                shortcut="DRA"
+                icon={<CircleDot className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('dim_radius')}
+              />
+              <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
+                <label className="flex items-center gap-1 justify-between">
+                  <span className="text-[#94A3B8]">Mode</span>
+                  <select
+                    value={settings.dimClickMode}
+                    onChange={(e) =>
+                      onUpdateSettings({ dimClickMode: e.target.value as '2point' | '1click' | '3point' })
+                    }
+                    className="h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white"
+                  >
+                    <option value="2point">2-Point</option>
+                    <option value="1click">1-Click</option>
+                    <option value="3point">3-Point</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1 justify-between">
+                  <span className="text-[#94A3B8]">Font</span>
+                  <select
+                    value={settings.dimStyle.fontFamily}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, fontFamily: e.target.value as DimFontFamily },
+                      })
+                    }
+                    className="h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white"
+                  >
+                    {DIM_FONT_FAMILIES.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
+                <div className="flex items-center gap-1">
+                  <label className="flex items-center gap-1" title="Dimension Font Size (px)">
+                    <span className="text-[#94A3B8]">Sz</span>
+                    <input
+                      type="number"
+                      min={8}
+                      max={32}
+                      value={settings.dimStyle.fontSizePx}
+                      onChange={(e) => {
+                        const n = Math.max(8, Math.min(32, Number(e.target.value) || 13));
+                        onUpdateSettings({ dimStyle: { ...settings.dimStyle, fontSizePx: n } });
+                      }}
+                      className="w-10 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: {
+                          ...settings.dimStyle,
+                          fontWeight: settings.dimStyle.fontWeight === 'bold' ? 'normal' : 'bold',
+                        },
+                      })
+                    }
+                    title="Toggle Bold dimension font"
+                    className={`h-[20px] px-1.5 rounded-[2px] border text-[10px] font-bold cursor-pointer ${
+                      settings.dimStyle.fontWeight === 'bold'
+                        ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                        : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
+                    }`}
+                  >
+                    B
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, showUnit: !settings.dimStyle.showUnit },
+                      })
+                    }
+                    title="Show unit next to dimension value"
+                    className={`h-[20px] px-1.5 rounded-[2px] border text-[9.5px] cursor-pointer ${
+                      settings.dimStyle.showUnit
+                        ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                        : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
+                    }`}
+                  >
+                    {docUnit}
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <label className="flex items-center gap-1" title="Decimal Places">
+                    <span className="text-[#94A3B8]">Dec</span>
+                    <select
+                      value={settings.dimStyle.precision}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          dimStyle: {
+                            ...settings.dimStyle,
+                            precision: Number(e.target.value) as 0 | 1 | 2 | 3 | 4,
+                          },
+                        })
+                      }
+                      className="h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white"
+                    >
+                      <option value={0}>0</option>
+                      <option value={1}>0.0</option>
+                      <option value={2}>0.00</option>
+                      <option value={3}>0.000</option>
+                      <option value={4}>0.0000</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, showBox: !settings.dimStyle.showBox },
+                      })
+                    }
+                    title="Toggle box outline around dimension text"
+                    className={`h-[20px] px-1.5 rounded-[2px] border text-[9.5px] cursor-pointer ${
+                      settings.dimStyle.showBox
+                        ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                        : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
+                    }`}
+                  >
+                    Box
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
+                <div className="flex items-center gap-1">
+                  <span className="text-[#94A3B8]">Arrow</span>
+                  <select
+                    value={settings.dimStyle.arrowStyle}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, arrowStyle: e.target.value as DimArrowStyle },
+                      })
+                    }
+                    className="h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white"
+                  >
+                    <option value="arrow">Arrow</option>
+                    <option value="tick">Tick</option>
+                    <option value="dot">Dot</option>
+                    <option value="none">None</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={4}
+                    max={18}
+                    value={settings.dimStyle.arrowSize}
+                    onChange={(e) => {
+                      const n = Math.max(4, Math.min(18, Number(e.target.value) || 9));
+                      onUpdateSettings({ dimStyle: { ...settings.dimStyle, arrowSize: n } });
+                    }}
+                    title="Arrow size (px)"
+                    className="w-9 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label className="flex items-center gap-0.5" title="Dimension Line Color">
+                    <span className="text-[#94A3B8]">Ln</span>
+                    <input
+                      type="color"
+                      value={settings.dimStyle.lineColor || '#4ADE80'}
+                      onChange={(e) =>
+                        onUpdateSettings({ dimStyle: { ...settings.dimStyle, lineColor: e.target.value } })
+                      }
+                      className="w-4 h-[18px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <label className="flex items-center gap-0.5" title="Dimension Text Color">
+                    <span className="text-[#94A3B8]">Tx</span>
+                    <input
+                      type="color"
+                      value={settings.dimStyle.textColor || settings.dimStyle.lineColor || '#4ADE80'}
+                      onChange={(e) =>
+                        onUpdateSettings({ dimStyle: { ...settings.dimStyle, textColor: e.target.value } })
+                      }
+                      className="w-4 h-[18px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  {(settings.dimStyle.lineColor || settings.dimStyle.textColor) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          dimStyle: { ...settings.dimStyle, lineColor: '', textColor: '' },
+                        })
+                      }
+                      title="Reset dimension colors to layer color"
+                      className="h-[18px] px-1 rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[9px] text-[#CBD5E1] cursor-pointer"
+                    >
+                      Auto
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
+                <label className="flex items-center justify-between gap-1" title="Extension line gap from object">
+                  <span className="text-[#94A3B8]">Gap</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={14}
+                    value={settings.dimStyle.extOffset}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: {
+                          ...settings.dimStyle,
+                          extOffset: Math.max(0, Math.min(14, Number(e.target.value) || 0)),
+                        },
+                      })
+                    }
+                    className="w-10 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1" title="Extension line overshoot beyond dimension line">
+                  <span className="text-[#94A3B8]">Ext</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={18}
+                    value={settings.dimStyle.extExtend}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: {
+                          ...settings.dimStyle,
+                          extExtend: Math.max(0, Math.min(18, Number(e.target.value) || 0)),
+                        },
+                      })
+                    }
+                    className="w-10 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white"
+                  />
+                </label>
+              </div>
+            </Panel>
+            <Panel title="Units & Defaults" last>
+              <div className="flex items-center gap-2.5 px-1 text-[10px] text-[#CBD5E1]">
+                <label className="flex flex-col gap-0.5">
+                  <span>Units</span>
+                  <select
+                    value={docUnit}
+                    onChange={(e) => onChangeUnit(e.target.value as DrawingUnit)}
+                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  >
+                    {(['mm', 'cm', 'm', 'in', 'ft'] as DrawingUnit[]).map((u) => (
+                      <option key={u} value={u}>{u}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Offset</span>
+                  <input
+                    type="number"
+                    min={0.1}
+                    value={settings.offsetDistance}
+                    onChange={(e) => { const n = Number(e.target.value); if (n > 0) onUpdateSettings({ offsetDistance: n }); }}
+                    className="w-14 h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Fillet R</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={settings.filletRadius}
+                    onChange={(e) => { const n = Number(e.target.value); if (n >= 0) onUpdateSettings({ filletRadius: n }); }}
+                    className="w-14 h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Chamfer</span>
+                  <input
+                    type="number"
+                    min={0.1}
+                    value={settings.chamferDistance}
+                    onChange={(e) => { const n = Number(e.target.value); if (n > 0) onUpdateSettings({ chamferDistance: n }); }}
+                    className="w-14 h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Array R×C</span>
+                  <div className="flex gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={settings.arrayRows}
+                      onChange={(e) => onUpdateSettings({ arrayRows: Math.max(1, Math.min(20, Number(e.target.value) || 1)) })}
+                      className="w-10 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={settings.arrayCols}
+                      onChange={(e) => onUpdateSettings({ arrayCols: Math.max(1, Math.min(20, Number(e.target.value) || 1)) })}
+                      className="w-10 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                    />
+                  </div>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Polygon</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={24}
+                    value={settings.polygonSides}
+                    onChange={(e) => onUpdateSettings({ polygonSides: Math.max(3, Math.min(24, Number(e.target.value) || 6)) })}
+                    className="w-12 h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Text H</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={settings.textHeight}
+                    onChange={(e) => { const n = Number(e.target.value); if (n >= 1) onUpdateSettings({ textHeight: n }); }}
+                    className="w-12 h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span>Hatch</span>
+                  <select
+                    value={settings.hatchPattern}
+                    onChange={(e) => onUpdateSettings({ hatchPattern: e.target.value as HatchPattern })}
+                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] text-white"
+                  >
+                    <option value="ansi31">ANSI31</option>
+                    <option value="cross">Cross</option>
+                    <option value="horizontal">Horiz</option>
+                    <option value="vertical">Vert</option>
+                    <option value="dots">Dots</option>
+                  </select>
+                </label>
+              </div>
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'output' && (
+          <Panel title="Plot & Export" last>
+            <BigBtn
+              label="Export DXF"
+              icon={<Download className="w-5 h-5 text-[#38BDF8]" />}
+              onClick={onExportDXF}
+            />
+            <BigBtn
+              label="Export SVG"
+              icon={<Download className="w-5 h-5 text-[#A78BFA]" />}
+              onClick={onExportSVG}
+            />
+            <BigBtn
+              label="Plot PNG"
+              icon={<Printer className="w-5 h-5 text-[#E2E8F0]" />}
+              onClick={onExportPNG}
+            />
+            <BigBtn
+              label="Save JSON"
+              icon={<Save className="w-5 h-5 text-[#4ADE80]" />}
+              onClick={onExportJSON}
+            />
+            <BigBtn
+              label="Import"
+              icon={<Upload className="w-5 h-5 text-[#FACC15]" />}
+              onClick={onImportClick}
+            />
+          </Panel>
+        )}
+      </div>
+
+      {/* Row 4: File Tabs Bar (Start | Drawing.dlc | +) */}
+      <div className="h-[22px] bg-[#252C36] border-b border-[#1A1F26] px-1 flex items-end gap-0.5 text-[10.5px]">
+        <button
+          type="button"
+          onClick={() => setActiveTab('insert')}
+          className="px-2.5 h-[19px] text-[#94A3B8] hover:text-white hover:bg-[#303946] rounded-t-[2px] cursor-pointer"
+        >
+          Start
+        </button>
+        <div className="px-2.5 h-[20px] bg-[#212830] text-[#E6EAF0] border border-b-0 border-[#424E60] rounded-t-[2px] flex items-center gap-2 font-medium relative top-[1px]">
+          <span className="truncate max-w-[200px]">{dwgTabLabel}</span>
+          <button
+            type="button"
+            onClick={onNewDrawing}
+            title="Close / start new blank drawing"
+            className="text-[#94A3B8] hover:text-white cursor-pointer"
+          >
+            <X className="w-2.5 h-2.5" />
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={onNewDrawing}
+          title="New blank drawing tab"
+          className="w-[20px] h-[19px] flex items-center justify-center text-[#94A3B8] hover:text-white hover:bg-[#303946] rounded-t-[2px] cursor-pointer"
+        >
+          <Plus className="w-3 h-3" />
+        </button>
+      </div>
+    </header>
+  );
+};

@@ -1,0 +1,434 @@
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type LineType = 'continuous' | 'dashed' | 'center' | 'hidden' | 'dotted';
+
+export type DrawingUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft';
+
+export type SnapType =
+  | 'endpoint'
+  | 'midpoint'
+  | 'center'
+  | 'quadrant'
+  | 'intersection'
+  | 'grid'
+  | 'perpendicular';
+
+export interface SnapResult {
+  point: Point2D;
+  type: SnapType;
+  entityId?: string;
+}
+
+export interface PolarGuide {
+  origin: Point2D;
+  angleRad: number;
+  label: string;
+}
+
+export type ToolId =
+  | 'select'
+  | 'pan'
+  | 'line'
+  | 'polyline'
+  | 'xline'
+  | 'ray'
+  | 'spline'
+  | 'revcloud'
+  | 'rect'
+  | 'circle'
+  | 'arc'
+  | 'polygon'
+  | 'ellipse'
+  | 'point'
+  | 'text'
+  | 'hatch'
+  | 'dim_linear'
+  | 'dim_aligned'
+  | 'dim_angular'
+  | 'dim_radius'
+  | 'leader'
+  | 'measure'
+  | 'measure_area'
+  | 'move'
+  | 'copy'
+  | 'rotate'
+  | 'mirror'
+  | 'scale'
+  | 'offset'
+  | 'trim'
+  | 'extend'
+  | 'fillet'
+  | 'chamfer'
+  | 'break_ent'
+  | 'match_prop'
+  | 'block_insert';
+
+export type BlockId =
+  | 'door_single'
+  | 'door_double'
+  | 'window'
+  | 'bed'
+  | 'sofa'
+  | 'sink'
+  | 'north_arrow'
+  | 'title_block';
+
+export interface CadLayer {
+  id: string;
+  name: string;
+  color: string; // hex color
+  lineType: LineType;
+  lineWeight: number; // mm e.g. 0.25
+  visible: boolean;
+  locked: boolean;
+  printable: boolean;
+}
+
+export interface BaseEntity {
+  id: string;
+  layerId: string;
+  color?: string; // undefined => ByLayer
+  lineType?: LineType; // undefined => ByLayer
+  lineWeight?: number; // undefined => ByLayer
+}
+
+export interface LineEntity extends BaseEntity {
+  type: 'line';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface PolylineEntity extends BaseEntity {
+  type: 'polyline';
+  points: Point2D[];
+  closed: boolean;
+}
+
+export interface RectEntity extends BaseEntity {
+  type: 'rect';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CircleEntity extends BaseEntity {
+  type: 'circle';
+  cx: number;
+  cy: number;
+  r: number;
+}
+
+export interface ArcEntity extends BaseEntity {
+  type: 'arc';
+  cx: number;
+  cy: number;
+  r: number;
+  startAngle: number; // radians, CCW from +X
+  endAngle: number; // radians, CCW from +X
+}
+
+export interface EllipseEntity extends BaseEntity {
+  type: 'ellipse';
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  rotation: number; // radians
+}
+
+export interface PolygonEntity extends BaseEntity {
+  type: 'polygon';
+  cx: number;
+  cy: number;
+  r: number;
+  sides: number;
+  rotation: number; // radians
+}
+
+export interface PointEntity extends BaseEntity {
+  type: 'point';
+  x: number;
+  y: number;
+}
+
+export interface TextEntity extends BaseEntity {
+  type: 'text';
+  x: number;
+  y: number;
+  text: string;
+  height: number; // world units
+  rotation: number; // radians
+  align?: 'left' | 'center' | 'right';
+}
+
+export interface DimensionEntity extends BaseEntity {
+  type: 'dimension';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  offsetX: number; // dimension line anchor point
+  offsetY: number;
+  textOverride?: string;
+  textHeight: number;
+  orientation: 'aligned' | 'horizontal' | 'vertical';
+}
+
+export interface RadialDimensionEntity extends BaseEntity {
+  type: 'radial_dim';
+  cx: number;
+  cy: number;
+  r: number;
+  angle: number;
+  isDiameter: boolean;
+  textHeight: number;
+}
+
+export type HatchPattern = 'ansi31' | 'cross' | 'horizontal' | 'vertical' | 'dots';
+
+export interface HatchEntity extends BaseEntity {
+  type: 'hatch';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pattern: HatchPattern;
+  spacing: number;
+}
+
+export interface XLineEntity extends BaseEntity {
+  type: 'xline';
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+export interface RayEntity extends BaseEntity {
+  type: 'ray';
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+export interface SplineEntity extends BaseEntity {
+  type: 'spline';
+  points: Point2D[];
+}
+
+export interface LeaderEntity extends BaseEntity {
+  type: 'leader';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  text: string;
+  textHeight: number;
+}
+
+export interface AngularDimensionEntity extends BaseEntity {
+  type: 'angular_dim';
+  cx: number;
+  cy: number;
+  p1x: number;
+  p1y: number;
+  p2x: number;
+  p2y: number;
+  radius: number;
+  textHeight: number;
+}
+
+export type CadEntity =
+  | LineEntity
+  | PolylineEntity
+  | RectEntity
+  | CircleEntity
+  | ArcEntity
+  | EllipseEntity
+  | PolygonEntity
+  | PointEntity
+  | TextEntity
+  | DimensionEntity
+  | RadialDimensionEntity
+  | HatchEntity
+  | XLineEntity
+  | RayEntity
+  | SplineEntity
+  | LeaderEntity
+  | AngularDimensionEntity;
+
+export interface CadDocument {
+  id: string;
+  name: string;
+  unit: DrawingUnit;
+  gridSpacing: number;
+  snapSpacing: number;
+  layers: CadLayer[];
+  activeLayerId: string;
+  entities: CadEntity[];
+  updatedAt: number;
+}
+
+export interface ViewportState {
+  /** World X coordinate centered at screen (0,0) offset */
+  offsetX: number; // screen px translation of world origin X
+  offsetY: number; // screen px translation of world origin Y
+  zoom: number; // screen pixels per world unit
+}
+
+export type DimFontFamily = 'IBM Plex Mono' | 'Inter' | 'Arial' | 'Georgia' | 'Courier New';
+export type DimArrowStyle = 'arrow' | 'tick' | 'dot' | 'none';
+
+export interface DimensionStyleSettings {
+  fontFamily: DimFontFamily;
+  fontSizePx: number;
+  fontWeight: 'normal' | 'bold';
+  precision: 0 | 1 | 2 | 3 | 4;
+  showUnit: boolean;
+  arrowStyle: DimArrowStyle;
+  arrowSize: number;
+  textColor: string; // '' => match dimension line color
+  lineColor: string; // '' => match entity/layer color
+  showBox: boolean;
+  extOffset: number; // px gap from measured point
+  extExtend: number; // px overshoot past dimension line
+}
+
+export interface DraftingSettings {
+  showGrid: boolean;
+  gridSnap: boolean;
+  ortho: boolean;
+  polar: boolean;
+  osnap: boolean;
+  showLineWeight: boolean;
+  dynamicInput: boolean;
+  autoDimension: boolean;
+  dimClickMode: '2point' | '1click' | '3point';
+  dimStyle: DimensionStyleSettings;
+  paperLight: boolean;
+  osnapModes: {
+    endpoint: boolean;
+    midpoint: boolean;
+    center: boolean;
+    quadrant: boolean;
+    intersection: boolean;
+    perpendicular: boolean;
+  };
+  polarAngleDeg: number; // e.g. 45
+  polygonSides: number;
+  offsetDistance: number;
+  filletRadius: number;
+  chamferDistance: number;
+  arrayRows: number;
+  arrayCols: number;
+  arraySpacingX: number;
+  arraySpacingY: number;
+  textHeight: number;
+  hatchPattern: HatchPattern;
+  hatchSpacing: number;
+}
+
+export interface BoundingBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface GripHandle {
+  entityId: string;
+  gripId: string;
+  point: Point2D;
+  kind: 'endpoint' | 'midpoint' | 'center' | 'corner' | 'radius' | 'offset';
+}
+
+export interface CommandLogEntry {
+  id: string;
+  kind: 'command' | 'prompt' | 'info' | 'error' | 'measure';
+  text: string;
+}
+
+export interface PreviewState {
+  tool: ToolId;
+  stage: number;
+  points: Point2D[];
+  cursorWorld: Point2D;
+  snap: SnapResult | null;
+  polarGuide: PolarGuide | null;
+  selectionBox: { start: Point2D; end: Point2D } | null;
+  ghostEntities: CadEntity[];
+  measureResult?: {
+    distance: number;
+    dx: number;
+    dy: number;
+    angleDeg: number;
+  } | null;
+  dynamicValue?: string;
+  dynamicLength?: string;
+  dynamicAngle?: string;
+  dynamicField?: 'length' | 'angle';
+  circleMode?: 'radius' | 'diameter' | '2p';
+  dimRadiusMode?: 'radius' | 'diameter';
+}
+
+export type RibbonTabId = 'home' | 'insert' | 'annotate' | 'parametric' | 'view' | 'manage' | 'output';
+
+export interface CommandOption {
+  label: string;
+  key: string;
+}
+
+export interface ExactDrawConfig {
+  mode: 'free' | 'exact';
+  lineLength: number;
+  lineAngleDeg: number;
+  rectWidth: number;
+  rectHeight: number;
+  circleRadius: number;
+  circleIsDiameter: boolean;
+}
+
+/** Authentic AutoCAD ACI-inspired color swatches */
+export const ACI_COLORS: Array<{ name: string; hex: string }> = [
+  { name: 'White', hex: '#FFFFFF' },
+  { name: 'Red', hex: '#FF4D4D' },
+  { name: 'Yellow', hex: '#FACC15' },
+  { name: 'Green', hex: '#4ADE80' },
+  { name: 'Cyan', hex: '#22D3EE' },
+  { name: 'Blue', hex: '#60A5FA' },
+  { name: 'Magenta', hex: '#E879F9' },
+  { name: 'Orange', hex: '#FB923C' },
+  { name: 'Light Gray', hex: '#CBD5E1' },
+  { name: 'Gray', hex: '#94A3B8' },
+  { name: 'Teal', hex: '#2DD4BF' },
+  { name: 'Dark Green', hex: '#22C55E' },
+  { name: 'Sky', hex: '#38BDF8' },
+  { name: 'Amber', hex: '#F59E0B' },
+  { name: 'Rose', hex: '#FB7185' },
+  { name: 'Ink Black', hex: '#111827' },
+];
+
+export const LINE_WEIGHTS = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0];
+
+export const LINE_TYPES: Array<{ id: LineType; label: string }> = [
+  { id: 'continuous', label: 'Continuous' },
+  { id: 'dashed', label: 'Dashed' },
+  { id: 'center', label: 'Center' },
+  { id: 'hidden', label: 'Hidden' },
+  { id: 'dotted', label: 'Dotted' },
+];
+
+export const DIM_FONT_FAMILIES: Array<{ id: DimFontFamily; label: string }> = [
+  { id: 'IBM Plex Mono', label: 'Mono (CAD)' },
+  { id: 'Inter', label: 'Sans (Inter)' },
+  { id: 'Arial', label: 'Arial' },
+  { id: 'Georgia', label: 'Serif' },
+  { id: 'Courier New', label: 'Courier' },
+];
