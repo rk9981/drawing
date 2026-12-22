@@ -821,29 +821,58 @@ export function applyOrthoOrPolar(
 
   if (settings.ortho) {
     if (Math.abs(dx) >= Math.abs(dy)) {
+      const deg = dx >= 0 ? 0 : 180;
       return {
         point: { x: pt.x, y: base.y },
-        polarGuide: { origin: base, angleRad: dx >= 0 ? 0 : Math.PI, label: dx >= 0 ? '0°' : '180°' },
+        polarGuide: { origin: base, angleRad: dx >= 0 ? 0 : Math.PI, label: `${deg}°`, snapped: true, angleDeg: deg },
       };
     }
+    const deg = dy >= 0 ? 90 : 270;
     return {
       point: { x: base.x, y: pt.y },
-      polarGuide: { origin: base, angleRad: dy >= 0 ? Math.PI / 2 : -Math.PI / 2, label: dy >= 0 ? '90°' : '270°' },
+      polarGuide: { origin: base, angleRad: dy >= 0 ? Math.PI / 2 : -Math.PI / 2, label: `${deg}°`, snapped: true, angleDeg: deg },
     };
   }
 
   if (settings.polar) {
-    const step = degToRad(settings.polarAngleDeg || 45);
+    const stepDeg = Math.max(1, Math.min(90, Math.round(settings.polarAngleDeg || 45)));
     const rawA = Math.atan2(dy, dx);
-    const snappedA = Math.round(rawA / step) * step;
-    const diffDeg = Math.abs(radToDeg(rawA - snappedA));
-    if (diffDeg <= 6.5 || Math.abs(diffDeg - 360) <= 6.5) {
-      const degLabel = `${Math.round(normalizeAngle(snappedA) * (180 / Math.PI))}°`;
+    const normDeg = radToDeg(normalizeAngle(rawA)); // 0 .. < 360
+
+    // Always track to exact 1° precision so even a 1° movement updates the angle & markings
+    const exact1Deg = Math.round(normDeg) % 360;
+
+    // Snap lock onto configured polar step increment (when step === 1, snap every 1°)
+    const nearestStepDeg = (Math.round(normDeg / stepDeg) * stepDeg) % 360;
+    const rawDiff = Math.abs(normDeg - nearestStepDeg);
+    const stepDiff = Math.min(rawDiff, 360 - rawDiff);
+    const snapTol = stepDeg === 1 ? 0.51 : Math.min(3.0, stepDeg * 0.42);
+
+    if (stepDiff <= snapTol) {
+      const snappedRad = degToRad(nearestStepDeg);
       return {
-        point: { x: base.x + r * Math.cos(snappedA), y: base.y + r * Math.sin(snappedA) },
-        polarGuide: { origin: base, angleRad: snappedA, label: degLabel },
+        point: { x: base.x + r * Math.cos(snappedRad), y: base.y + r * Math.sin(snappedRad) },
+        polarGuide: {
+          origin: base,
+          angleRad: snappedRad,
+          label: `${nearestStepDeg}°`,
+          snapped: true,
+          angleDeg: nearestStepDeg,
+        },
       };
     }
+
+    // Between major step increments: keep smooth cursor tracking while reporting exact 1° angle marking
+    return {
+      point: pt,
+      polarGuide: {
+        origin: base,
+        angleRad: rawA,
+        label: `${exact1Deg}°`,
+        snapped: false,
+        angleDeg: exact1Deg,
+      },
+    };
   }
 
   return { point: pt, polarGuide: null };

@@ -142,6 +142,7 @@ const RIBBON_TABS: Array<{ id: RibbonTabId; label: string }> = [
   { id: 'parametric', label: 'Parametric' },
   { id: 'view', label: 'View' },
   { id: 'manage', label: 'Manage' },
+  { id: 'dimension', label: 'Dimension' },
   { id: 'output', label: 'Output' },
 ];
 
@@ -1412,7 +1413,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
                   onChange={(e) => onUpdateSettings({ polarAngleDeg: Number(e.target.value) })}
                   className="h-[22px] px-2 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[11px] font-mono text-white cursor-pointer"
                 >
-                  {[15, 30, 45, 90].map((a) => (
+                  {[1, 5, 10, 15, 30, 45, 90].map((a) => (
                     <option key={a} value={a}>{a}°</option>
                   ))}
                 </select>
@@ -1933,6 +1934,346 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
                     <option value="dots">Dots</option>
                   </select>
                 </label>
+              </div>
+            </Panel>
+          </>
+        )}
+
+        {activeTab === 'dimension' && (
+          <>
+            <Panel title="Measure & Draw">
+              <BigBtn
+                active={activeTool === 'dim_linear'}
+                label="Point to Point"
+                shortcut="DIM"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => {
+                  if (settings.dimClickMode !== '2point') {
+                    onUpdateSettings({ dimClickMode: '2point' });
+                  }
+                  onSelectTool('dim_linear');
+                }}
+              />
+              <BigBtn
+                active={activeTool === 'dim_aligned'}
+                label="Aligned"
+                shortcut="DAL"
+                icon={<Ruler className="w-5 h-5 text-[#38BDF8] -rotate-45" />}
+                onClick={() => onSelectTool('dim_aligned')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_angular'}
+                label="Angular"
+                shortcut="DAN"
+                icon={<Triangle className="w-5 h-5 text-[#FACC15]" />}
+                onClick={() => onSelectTool('dim_angular')}
+              />
+              <BigBtn
+                active={activeTool === 'dim_radius'}
+                label="Radius / Dia"
+                shortcut="DRA"
+                icon={<CircleDot className="w-5 h-5 text-[#FB923C]" />}
+                onClick={() => onSelectTool('dim_radius')}
+              />
+              <BigBtn
+                active={settings.autoDimension}
+                label="Auto Dim"
+                shortcut="Live"
+                icon={<Ruler className="w-5 h-5 text-[#22D3EE]" />}
+                onClick={() => onUpdateSettings({ autoDimension: !settings.autoDimension })}
+              />
+            </Panel>
+
+            <Panel title="Mode & Unit">
+              <div className="flex flex-col justify-center gap-1.5 px-1 text-[10px] text-[#CBD5E1]">
+                <label className="flex items-center justify-between gap-2">
+                  <span className="text-[#94A3B8]">Click Mode</span>
+                  <select
+                    value={settings.dimClickMode}
+                    onChange={(e) =>
+                      onUpdateSettings({ dimClickMode: e.target.value as '2point' | '1click' | '3point' })
+                    }
+                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] text-white cursor-pointer"
+                  >
+                    <option value="2point">2-Point (Edge → Pt)</option>
+                    <option value="1click">1-Click Line</option>
+                    <option value="3point">3-Point (Offset)</option>
+                  </select>
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-[#94A3B8]">Unit</span>
+                    <select
+                      value={docUnit}
+                      onChange={(e) => onChangeUnit(e.target.value as DrawingUnit)}
+                      title="Change drawing & dimension unit"
+                      className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white cursor-pointer"
+                    >
+                      {(['mm', 'cm', 'm', 'in', 'ft'] as DrawingUnit[]).map((u) => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, showUnit: !settings.dimStyle.showUnit },
+                      })
+                    }
+                    title="Show or hide unit label on dimensions"
+                    className={`h-[22px] px-2 rounded-[2px] border text-[10px] font-medium cursor-pointer whitespace-nowrap ${
+                      settings.dimStyle.showUnit
+                        ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                        : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
+                    }`}
+                  >
+                    {settings.dimStyle.showUnit ? `Show ${docUnit}` : 'Hide Unit'}
+                  </button>
+                  <label className="flex items-center gap-1" title="Decimal places">
+                    <span className="text-[#94A3B8]">Dec</span>
+                    <select
+                      value={settings.dimStyle.precision}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          dimStyle: {
+                            ...settings.dimStyle,
+                            precision: Number(e.target.value) as 0 | 1 | 2 | 3 | 4,
+                          },
+                        })
+                      }
+                      className="h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white cursor-pointer"
+                    >
+                      <option value={0}>0</option>
+                      <option value={1}>0.0</option>
+                      <option value={2}>0.00</option>
+                      <option value={3}>0.000</option>
+                      <option value={4}>0.0000</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </Panel>
+
+            <Panel title="Dimension Font Setup">
+              <div className="flex flex-col justify-center gap-1.5 px-1 text-[10px] text-[#CBD5E1]">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[#94A3B8]">Font</span>
+                  <select
+                    value={settings.dimStyle.fontFamily}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, fontFamily: e.target.value as DimFontFamily },
+                      })
+                    }
+                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] text-white cursor-pointer"
+                  >
+                    {DIM_FONT_FAMILIES.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: {
+                          ...settings.dimStyle,
+                          fontWeight: settings.dimStyle.fontWeight === 'bold' ? 'normal' : 'bold',
+                        },
+                      })
+                    }
+                    title="Bold dimension font"
+                    className={`h-[22px] px-2 rounded-[2px] border text-[10.5px] font-bold cursor-pointer ${
+                      settings.dimStyle.fontWeight === 'bold'
+                        ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                        : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
+                    }`}
+                  >
+                    B
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, showBox: !settings.dimStyle.showBox },
+                      })
+                    }
+                    title="Toggle outline box around dimension text"
+                    className={`h-[22px] px-2 rounded-[2px] border text-[10px] cursor-pointer ${
+                      settings.dimStyle.showBox
+                        ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                        : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
+                    }`}
+                  >
+                    Box
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[#94A3B8]">Size</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: {
+                          ...settings.dimStyle,
+                          fontSizePx: Math.max(8, settings.dimStyle.fontSizePx - 1),
+                        },
+                      })
+                    }
+                    title="Decrease dimension font size"
+                    className="w-6 h-[22px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[12px] font-bold text-white cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    min={8}
+                    max={36}
+                    value={settings.dimStyle.fontSizePx}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, fontSizePx: Number(e.target.value) },
+                      })
+                    }
+                    className="w-24 accent-[#38BDF8] cursor-pointer"
+                    title="Slide to resize dimension font"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        dimStyle: {
+                          ...settings.dimStyle,
+                          fontSizePx: Math.min(36, settings.dimStyle.fontSizePx + 1),
+                        },
+                      })
+                    }
+                    title="Increase dimension font size"
+                    className="w-6 h-[22px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[12px] font-bold text-white cursor-pointer"
+                  >
+                    +
+                  </button>
+                  <input
+                    type="number"
+                    min={8}
+                    max={36}
+                    value={settings.dimStyle.fontSizePx}
+                    onChange={(e) => {
+                      const n = Math.max(8, Math.min(36, Number(e.target.value) || 13));
+                      onUpdateSettings({ dimStyle: { ...settings.dimStyle, fontSizePx: n } });
+                    }}
+                    className="w-11 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                </div>
+              </div>
+            </Panel>
+
+            <Panel title="Arrows, Color & Lines" last>
+              <div className="flex flex-col justify-center gap-1.5 px-1 text-[10px] text-[#CBD5E1]">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[#94A3B8]">Arrow</span>
+                  <select
+                    value={settings.dimStyle.arrowStyle}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        dimStyle: { ...settings.dimStyle, arrowStyle: e.target.value as DimArrowStyle },
+                      })
+                    }
+                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] text-white cursor-pointer"
+                  >
+                    <option value="arrow">Arrow</option>
+                    <option value="tick">Tick</option>
+                    <option value="dot">Dot</option>
+                    <option value="none">None</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={4}
+                    max={18}
+                    value={settings.dimStyle.arrowSize}
+                    onChange={(e) => {
+                      const n = Math.max(4, Math.min(18, Number(e.target.value) || 9));
+                      onUpdateSettings({ dimStyle: { ...settings.dimStyle, arrowSize: n } });
+                    }}
+                    title="Arrow size (px)"
+                    className="w-10 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                  />
+                  <label className="flex items-center gap-1 ml-1" title="Gap from object edge">
+                    <span className="text-[#94A3B8]">Gap</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={14}
+                      value={settings.dimStyle.extOffset}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          dimStyle: {
+                            ...settings.dimStyle,
+                            extOffset: Math.max(0, Math.min(14, Number(e.target.value) || 0)),
+                          },
+                        })
+                      }
+                      className="w-10 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1" title="Extension line overshoot">
+                    <span className="text-[#94A3B8]">Ext</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={18}
+                      value={settings.dimStyle.extExtend}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          dimStyle: {
+                            ...settings.dimStyle,
+                            extExtend: Math.max(0, Math.min(18, Number(e.target.value) || 0)),
+                          },
+                        })
+                      }
+                      className="w-10 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1" title="Dimension Line Color">
+                    <span className="text-[#94A3B8]">Line Color</span>
+                    <input
+                      type="color"
+                      value={settings.dimStyle.lineColor || '#4ADE80'}
+                      onChange={(e) =>
+                        onUpdateSettings({ dimStyle: { ...settings.dimStyle, lineColor: e.target.value } })
+                      }
+                      className="w-5 h-[20px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1" title="Dimension Text Color">
+                    <span className="text-[#94A3B8]">Text Color</span>
+                    <input
+                      type="color"
+                      value={settings.dimStyle.textColor || settings.dimStyle.lineColor || '#4ADE80'}
+                      onChange={(e) =>
+                        onUpdateSettings({ dimStyle: { ...settings.dimStyle, textColor: e.target.value } })
+                      }
+                      className="w-5 h-[20px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  {(settings.dimStyle.lineColor || settings.dimStyle.textColor) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          dimStyle: { ...settings.dimStyle, lineColor: '', textColor: '' },
+                        })
+                      }
+                      className="h-[20px] px-1.5 rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[9.5px] text-[#CBD5E1] cursor-pointer"
+                    >
+                      Reset Auto
+                    </button>
+                  )}
+                </div>
               </div>
             </Panel>
           </>

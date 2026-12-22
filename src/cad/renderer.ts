@@ -1,6 +1,7 @@
 import {
   arcFromThreePoints,
   buildRevcloudPoints,
+  degToRad,
   formatNumber,
   getAdaptiveGridStep,
   getDimensionGeometry,
@@ -837,37 +838,133 @@ export function renderPreview(
   width: number,
   height: number
 ) {
-  // Polar / Ortho tracking guide ray + crisp angle indicator badge
+  // Polar / Ortho tracking guide ray + protractor arc with 1° tick markings + live angle badge
   if (preview.polarGuide) {
     const o = worldToScreen(preview.polarGuide.origin, vp);
-    const dx = Math.cos(preview.polarGuide.angleRad);
-    const dy = -Math.sin(preview.polarGuide.angleRad);
+    const curScreen = worldToScreen(preview.cursorWorld, vp);
+    const segPx = Math.hypot(curScreen.x - o.x, curScreen.y - o.y);
+    const angleRad = preview.polarGuide.angleRad;
+    const angleDeg = preview.polarGuide.angleDeg ?? Math.round(radToDeg(normalizeAngle(angleRad))) % 360;
+    const isSnapped = preview.polarGuide.snapped !== false;
+    const dx = Math.cos(angleRad);
+    const dy = -Math.sin(angleRad);
     const maxLen = Math.hypot(width, height) * 1.5;
-    const guideColor = settings.ortho ? '#38BDF8' : '#22C55E';
+    const guideColor = settings.ortho
+      ? '#38BDF8'
+      : isSnapped
+        ? '#22C55E'
+        : '#F59E0B';
+
     ctx.save();
-    ctx.strokeStyle = settings.ortho ? 'rgba(56, 189, 248, 0.7)' : 'rgba(34, 197, 94, 0.7)';
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([6, 4]);
+
+    // Draw subtle 0° horizontal reference + protractor degree arc with 1° tick markings when in Polar mode
+    if (!settings.ortho && segPx > 14) {
+      const arcR = Math.max(36, Math.min(68, segPx * 0.65));
+
+      // 0° horizontal reference axis
+      ctx.strokeStyle = settings.paperLight ? 'rgba(71, 85, 105, 0.35)' : 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(o.x, o.y);
+      ctx.lineTo(o.x + arcR + 18, o.y);
+      ctx.stroke();
+
+      // Subtle full protractor ring for visual orientation
+      ctx.setLineDash([]);
+      ctx.strokeStyle = settings.paperLight ? 'rgba(100, 116, 139, 0.18)' : 'rgba(148, 163, 184, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, arcR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Sweep arc from 0° CCW to current angle
+      ctx.strokeStyle = guideColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, arcR, 0, -angleRad, true);
+      ctx.stroke();
+
+      // Degree tick marks around current angle (±15° at 1° spacing) + major 15° ticks all around
+      for (let d = 0; d < 360; d += 15) {
+        const tr = -degToRad(d);
+        const isCardinal = d % 90 === 0;
+        const inner = arcR - (isCardinal ? 6 : 4);
+        const outer = arcR + (isCardinal ? 5 : 2);
+        ctx.strokeStyle = isCardinal
+          ? settings.paperLight
+            ? 'rgba(15, 23, 42, 0.5)'
+            : 'rgba(226, 232, 240, 0.5)'
+          : settings.paperLight
+            ? 'rgba(71, 85, 105, 0.35)'
+            : 'rgba(148, 163, 184, 0.35)';
+        ctx.lineWidth = isCardinal ? 1.2 : 0.8;
+        ctx.beginPath();
+        ctx.moveTo(o.x + Math.cos(tr) * inner, o.y + Math.sin(tr) * inner);
+        ctx.lineTo(o.x + Math.cos(tr) * outer, o.y + Math.sin(tr) * outer);
+        ctx.stroke();
+      }
+      // Fine 1° vernier ticks around the active angle (±12°)
+      for (let delta = -12; delta <= 12; delta++) {
+        const deg = (angleDeg + delta + 360) % 360;
+        const tr = -degToRad(deg);
+        const isCurrent = delta === 0;
+        const isFive = deg % 5 === 0;
+        const inner = arcR - (isCurrent ? 9 : isFive ? 6 : 3);
+        const outer = arcR + (isCurrent ? 8 : isFive ? 4 : 2);
+        ctx.strokeStyle = isCurrent
+          ? guideColor
+          : settings.paperLight
+            ? 'rgba(15, 23, 42, 0.42)'
+            : 'rgba(203, 213, 225, 0.45)';
+        ctx.lineWidth = isCurrent ? 2 : isFive ? 1 : 0.7;
+        ctx.beginPath();
+        ctx.moveTo(o.x + Math.cos(tr) * inner, o.y + Math.sin(tr) * inner);
+        ctx.lineTo(o.x + Math.cos(tr) * outer, o.y + Math.sin(tr) * outer);
+        ctx.stroke();
+      }
+
+      // Highlight dot right on the protractor arc at the exact angle
+      const dotX = o.x + Math.cos(-angleRad) * arcR;
+      const dotY = o.y + Math.sin(-angleRad) * arcR;
+      ctx.fillStyle = guideColor;
+      ctx.beginPath();
+      ctx.arc(dotX, dotY, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Active tracking guide ray
+    ctx.strokeStyle = guideColor;
+    ctx.globalAlpha = isSnapped ? 0.8 : 0.55;
+    ctx.lineWidth = isSnapped ? 1.3 : 1;
+    ctx.setLineDash(isSnapped ? [6, 4] : [3, 4]);
     ctx.beginPath();
     ctx.moveTo(o.x, o.y);
     ctx.lineTo(o.x + dx * maxLen, o.y + dy * maxLen);
     ctx.stroke();
+    ctx.globalAlpha = 1;
 
-    const tag = `${settings.ortho ? 'Ortho' : 'Polar'}: ${preview.polarGuide.label}`;
+    // Crisp live angle badge
+    const tag = settings.ortho
+      ? `Ortho: ${preview.polarGuide.label}`
+      : isSnapped
+        ? `Polar: ${preview.polarGuide.label} ✓`
+        : `Polar: ${preview.polarGuide.label}`;
     ctx.setLineDash([]);
-    ctx.font = '600 10px "IBM Plex Mono", monospace';
+    ctx.font = '700 10.5px "IBM Plex Mono", monospace';
     const tw = ctx.measureText(tag).width;
-    const tx = Math.min(width - tw - 14, Math.max(8, o.x + dx * 64 - tw / 2));
-    const ty = Math.min(height - 24, Math.max(8, o.y + dy * 64 - 22));
-    ctx.fillStyle = settings.paperLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(15, 23, 42, 0.9)';
+    const badgeDist = !settings.ortho ? Math.max(66, Math.min(96, segPx * 0.75 + 24)) : 64;
+    const tx = Math.min(width - tw - 14, Math.max(8, o.x + dx * badgeDist - tw / 2));
+    const ty = Math.min(height - 24, Math.max(8, o.y + dy * badgeDist - 18));
+    ctx.fillStyle = settings.paperLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(15, 23, 42, 0.94)';
     ctx.strokeStyle = guideColor;
-    ctx.lineWidth = 1;
-    ctx.fillRect(tx, ty, tw + 10, 17);
-    ctx.strokeRect(tx, ty, tw + 10, 17);
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(tx, ty, tw + 10, 18);
+    ctx.strokeRect(tx, ty, tw + 10, 18);
     ctx.fillStyle = settings.paperLight ? '#0F172A' : guideColor;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(tag, tx + 5, ty + 8.5);
+    ctx.fillText(tag, tx + 5, ty + 9);
     ctx.restore();
   }
 

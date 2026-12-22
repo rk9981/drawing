@@ -185,7 +185,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <NumField
                       label="Polar Angle °"
                       value={settings.polarAngleDeg}
-                      onChange={(n) => onUpdateSettings({ polarAngleDeg: Math.max(5, Math.min(90, n)) })}
+                      onChange={(n) => onUpdateSettings({ polarAngleDeg: Math.max(1, Math.min(90, n)) })}
                     />
                     <NumField
                       label="Fillet Radius"

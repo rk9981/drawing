@@ -26,6 +26,8 @@ export interface PolarGuide {
   origin: Point2D;
   angleRad: number;
   label: string;
+  snapped?: boolean;
+  angleDeg?: number;
 }
 
 export type ToolId =
@@ -378,7 +380,7 @@ export interface PreviewState {
   dimRadiusMode?: 'radius' | 'diameter';
 }
 
-export type RibbonTabId = 'home' | 'insert' | 'annotate' | 'parametric' | 'view' | 'manage' | 'output';
+export type RibbonTabId = 'home' | 'insert' | 'annotate' | 'parametric' | 'view' | 'manage' | 'dimension' | 'output';
 
 export interface CommandOption {
   label: string;
