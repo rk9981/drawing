@@ -11,6 +11,9 @@ export type AuthTab = 'login' | 'register';
 interface AuthModalProps {
   open: boolean;
   initialTab: AuthTab;
+  required?: boolean;
+  inline?: boolean;
+  onTabChange?: (tab: AuthTab) => void;
   onClose: () => void;
   onAuthSuccess: (user: LocalUser, isNewAccount: boolean) => void;
 }
@@ -18,6 +21,9 @@ interface AuthModalProps {
 export const AuthModal: React.FC<AuthModalProps> = ({
   open,
   initialTab,
+  required = false,
+  inline = false,
+  onTabChange,
   onClose,
   onAuthSuccess,
 }) => {
@@ -41,13 +47,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   }, [open, initialTab]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || required) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, required, onClose]);
 
   if (!open) return null;
 
@@ -85,35 +91,56 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 select-none"
+      className={`${
+        inline ? 'absolute inset-0 overflow-y-auto' : 'fixed top-[32px] left-0 right-0 bottom-0'
+      } z-50 flex items-center justify-center p-4 select-none ${
+        required
+          ? 'bg-[#141920]'
+          : 'bg-black/60 backdrop-blur-[2px]'
+      }`}
       onPointerDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!required && e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[390px] bg-[#222831] border border-[#475569] rounded-[4px] shadow-2xl overflow-hidden text-[#E6EAF0]">
+      {required && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-[0.14]"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, #38BDF8 1px, transparent 1px), linear-gradient(to bottom, #38BDF8 1px, transparent 1px)',
+            backgroundSize: '36px 36px',
+          }}
+        />
+      )}
+      <div className="relative w-full max-w-[400px] bg-[#222831] border border-[#475569] rounded-[4px] shadow-2xl overflow-hidden text-[#E6EAF0]">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 bg-[#1B2129] border-b border-[#334155]">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-[2px] bg-gradient-to-b from-[#0EA5E9] to-[#0369A1] flex items-center justify-center text-white font-bold text-sm border border-[#075985]">
+            <div className="w-8 h-8 rounded-[2px] bg-gradient-to-b from-[#0EA5E9] to-[#0369A1] flex items-center justify-center text-white font-bold text-sm border border-[#075985]">
               D
             </div>
             <div>
-              <h2 className="text-[13.5px] font-semibold leading-tight text-white">
-                DraftLine CAD Account
+              <h2 className="text-[14px] font-semibold leading-tight text-white">
+                {required ? 'DraftLine CAD — Login Required' : 'DraftLine CAD Account'}
               </h2>
               <p className="text-[10.5px] text-[#94A3B8]">
-                Local account &amp; saved drawings on this device
+                {required
+                  ? 'Please register or login to open & use the workspace'
+                  : 'Local account & saved drawings on this device'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!required && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Tabs */}
@@ -122,6 +149,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             type="button"
             onClick={() => {
               setTab('login');
+              onTabChange?.('login');
               setError('');
             }}
             className={`py-2.5 text-[12px] font-medium flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
@@ -137,6 +165,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             type="button"
             onClick={() => {
               setTab('register');
+              onTabChange?.('register');
               setError('');
             }}
             className={`py-2.5 text-[12px] font-medium flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
@@ -255,6 +284,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="button"
                   onClick={() => {
                     setTab('register');
+                    onTabChange?.('register');
                     setError('');
                   }}
                   className="text-[#38BDF8] hover:underline font-medium cursor-pointer"
@@ -269,6 +299,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="button"
                   onClick={() => {
                     setTab('login');
+                    onTabChange?.('login');
                     setError('');
                   }}
                   className="text-[#38BDF8] hover:underline font-medium cursor-pointer"

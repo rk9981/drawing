@@ -140,6 +140,10 @@ export function getUserDocStorageKey(user: LocalUser | null): string {
   return `${BASE_DOC_KEY}_${user.id}`;
 }
 
+export function hasLocalAccounts(): boolean {
+  return readAccounts().length > 0;
+}
+
 export async function registerLocalAccount(params: {
   name: string;
   email: string;

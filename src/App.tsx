@@ -20,6 +20,7 @@ import type {
 import {
   getActiveLocalUser,
   getUserDocStorageKey,
+  hasLocalAccounts,
   logoutLocalAccount,
   type LocalUser,
 } from './auth/localAuth';
@@ -115,7 +116,7 @@ function loadDocumentForUser(user: LocalUser | null): CadDocument {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(() => getActiveLocalUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authTab, setAuthTab] = useState<AuthTab>('login');
+  const [authTab, setAuthTab] = useState<AuthTab>(() => (hasLocalAccounts() ? 'login' : 'register'));
   const [history, setHistory] = useState<HistoryState>(() =>
     createHistory(loadDocumentForUser(getActiveLocalUser()))
   );
@@ -222,13 +223,19 @@ export default function App() {
   }, []);
 
   // Persist document in localStorage with debounce so drawing & selecting stay instant
-  const latestDocSaveRef = useRef<{ key: string; doc: CadDocument }>({
+  const latestDocSaveRef = useRef<{ key: string; doc: CadDocument; hasUser: boolean }>({
     key: getUserDocStorageKey(currentUser),
     doc,
+    hasUser: !!currentUser,
   });
-  latestDocSaveRef.current = { key: getUserDocStorageKey(currentUser), doc };
+  latestDocSaveRef.current = {
+    key: getUserDocStorageKey(currentUser),
+    doc,
+    hasUser: !!currentUser,
+  };
 
   useEffect(() => {
+    if (!currentUser) return;
     const timer = window.setTimeout(() => {
       try {
         localStorage.setItem(latestDocSaveRef.current.key, JSON.stringify(latestDocSaveRef.current.doc));
@@ -241,6 +248,7 @@ export default function App() {
 
   useEffect(() => {
     const flush = () => {
+      if (!latestDocSaveRef.current.hasUser) return;
       try {
         localStorage.setItem(latestDocSaveRef.current.key, JSON.stringify(latestDocSaveRef.current.doc));
       } catch {
@@ -251,9 +259,16 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', flush);
   }, []);
 
-  const handleOpenAuth = useCallback((tab: AuthTab) => {
-    setAuthTab(tab);
-    setAuthModalOpen(true);
+  const handleOpenAuth = useCallback(
+    (tab: AuthTab) => {
+      setAuthTab(tab);
+      if (currentUser) setAuthModalOpen(true);
+    },
+    [currentUser]
+  );
+
+  const lockedNoop = useCallback(() => {
+    setAuthTab((t) => t);
   }, []);
 
   const handleAuthSuccess = useCallback(
@@ -277,11 +292,11 @@ export default function App() {
   const handleLogout = useCallback(() => {
     logoutLocalAccount();
     setCurrentUser(null);
-    setHistory(createHistory(loadDocumentForUser(null)));
+    setAuthTab(hasLocalAccounts() ? 'login' : 'register');
+    setAuthModalOpen(false);
     setSelectedIds([]);
     setActiveTool('select');
-    addLog('info', 'Logged out. Switched to guest workspace.');
-    window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+    addLog('info', 'Logged out. Please login to continue.');
   }, [addLog]);
 
   const commitDoc = useCallback((next: CadDocument) => {
@@ -1025,6 +1040,7 @@ export default function App() {
 
   // Global CAD Keyboard Shortcuts (F3/F7/F8/F9/F10/F12, Ctrl+1/Z/Y/A, Esc, Del, single-key tools)
   useEffect(() => {
+    if (!currentUser) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
@@ -1141,7 +1157,9 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [doc.entities, handleCopyClipboard, handleCut, handleDeleteSelection, handlePaste, handleRedo, handleToggleFullscreen, handleUndo]);
+  }, [currentUser, doc.entities, handleCopyClipboard, handleCut, handleDeleteSelection, handlePaste, handleRedo, handleToggleFullscreen, handleUndo]);
+
+  const isLocked = !currentUser;
 
   return (
     <div className="fixed inset-0 h-screen w-screen flex flex-col overflow-hidden bg-[#212830] text-[#E2E8F0]">
@@ -1156,55 +1174,55 @@ export default function App() {
       <TopRibbon
         docName={doc.name}
         docUnit={doc.unit}
-        onChangeUnit={handleChangeUnit}
-        onRenameDoc={handleRenameDoc}
+        onChangeUnit={isLocked ? lockedNoop : handleChangeUnit}
+        onRenameDoc={isLocked ? lockedNoop : handleRenameDoc}
         activeTool={activeTool}
-        onSelectTool={setActiveTool}
+        onSelectTool={isLocked ? lockedNoop : setActiveTool}
         activeBlock={activeBlock}
-        onSelectBlock={setActiveBlock}
+        onSelectBlock={isLocked ? lockedNoop : setActiveBlock}
         circleMode={circleMode}
-        onSetCircleMode={setCircleMode}
+        onSetCircleMode={isLocked ? lockedNoop : setCircleMode}
         dimRadiusMode={dimRadiusMode}
-        onSetDimRadiusMode={setDimRadiusMode}
+        onSetDimRadiusMode={isLocked ? lockedNoop : setDimRadiusMode}
         layers={doc.layers}
         activeLayerId={doc.activeLayerId}
-        onSetActiveLayer={handleSetActiveLayer}
-        onUpdateLayer={handleUpdateLayer}
+        onSetActiveLayer={isLocked ? lockedNoop : handleSetActiveLayer}
+        onUpdateLayer={isLocked ? lockedNoop : handleUpdateLayer}
         activeColor={activeColor}
-        onApplyColor={handleApplyColor}
-        onOpenLayersTab={handleOpenLayersTab}
+        onApplyColor={isLocked ? lockedNoop : handleApplyColor}
+        onOpenLayersTab={isLocked ? lockedNoop : handleOpenLayersTab}
         settings={settings}
-        onUpdateSettings={updateSettings}
-        canUndo={history.past.length > 0}
-        canRedo={history.future.length > 0}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        hasSelection={selectedIds.length > 0}
-        hasEntities={doc.entities.length > 0}
-        hasClipboard={clipboard.length > 0}
-        onCut={handleCut}
-        onCopyClipboard={handleCopyClipboard}
-        onPaste={handlePaste}
-        onExplode={handleExplode}
-        onJoin={handleJoin}
-        onArrayRect={handleArrayRect}
-        onDeleteSelection={handleDeleteSelection}
-        onClearScreen={handleClearScreen}
-        onSelectAll={handleSelectAll}
-        onZoomExtents={handleZoomExtents}
-        onZoomBy={handleZoomBy}
-        onNewDrawing={handleNewDrawing}
-        onLoadTemplate={handleLoadTemplate}
-        onImportClick={handleImportClick}
-        onExportDXF={handleExportDXF}
-        onExportSVG={handleExportSVG}
-        onExportPNG={handleExportPNG}
-        onExportPDF={handleExportPDF}
-        onExportJSON={handleExportJSON}
+        onUpdateSettings={isLocked ? lockedNoop : updateSettings}
+        canUndo={!isLocked && history.past.length > 0}
+        canRedo={!isLocked && history.future.length > 0}
+        onUndo={isLocked ? lockedNoop : handleUndo}
+        onRedo={isLocked ? lockedNoop : handleRedo}
+        hasSelection={!isLocked && selectedIds.length > 0}
+        hasEntities={!isLocked && doc.entities.length > 0}
+        hasClipboard={!isLocked && clipboard.length > 0}
+        onCut={isLocked ? lockedNoop : handleCut}
+        onCopyClipboard={isLocked ? lockedNoop : handleCopyClipboard}
+        onPaste={isLocked ? lockedNoop : handlePaste}
+        onExplode={isLocked ? lockedNoop : handleExplode}
+        onJoin={isLocked ? lockedNoop : handleJoin}
+        onArrayRect={isLocked ? lockedNoop : handleArrayRect}
+        onDeleteSelection={isLocked ? lockedNoop : handleDeleteSelection}
+        onClearScreen={isLocked ? lockedNoop : handleClearScreen}
+        onSelectAll={isLocked ? lockedNoop : handleSelectAll}
+        onZoomExtents={isLocked ? lockedNoop : handleZoomExtents}
+        onZoomBy={isLocked ? lockedNoop : handleZoomBy}
+        onNewDrawing={isLocked ? lockedNoop : handleNewDrawing}
+        onLoadTemplate={isLocked ? lockedNoop : handleLoadTemplate}
+        onImportClick={isLocked ? lockedNoop : handleImportClick}
+        onExportDXF={isLocked ? lockedNoop : handleExportDXF}
+        onExportSVG={isLocked ? lockedNoop : handleExportSVG}
+        onExportPNG={isLocked ? lockedNoop : handleExportPNG}
+        onExportPDF={isLocked ? lockedNoop : handleExportPDF}
+        onExportJSON={isLocked ? lockedNoop : handleExportJSON}
         paperLight={settings.paperLight}
-        onTogglePaperLight={handleTogglePaperLight}
+        onTogglePaperLight={isLocked ? lockedNoop : handleTogglePaperLight}
         showInspector={showInspector}
-        onToggleInspector={handleToggleInspector}
+        onToggleInspector={isLocked ? lockedNoop : handleToggleInspector}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
         currentUser={currentUser}
@@ -1212,63 +1230,79 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <main className="flex-1 flex min-h-0 overflow-hidden relative">
-        <CadCanvas
-          ref={canvasRef}
-          doc={doc}
-          activeTool={activeTool}
-          activeBlock={activeBlock}
-          circleMode={circleMode}
-          dimRadiusMode={dimRadiusMode}
-          selectedIds={selectedIds}
-          settings={settings}
-          canUndo={history.past.length > 0}
-          canRedo={history.future.length > 0}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          onOpenProperties={handleOpenProperties}
-          onUpdateSettings={updateSettings}
-          onSetSelectedIds={setSelectedIds}
-          onCommitEntities={handleCommitEntities}
-          onCursorMove={handleCursorMove}
-          onPromptChange={handlePromptChange}
-          onLog={addLog}
-          onSelectTool={setActiveTool}
-        />
-
-        {showInspector && (
-          <RightInspector
-            doc={doc}
-            selectedIds={selectedIds}
-            settings={settings}
-            activeTab={inspectorTab}
-            onChangeTab={setInspectorTab}
-            onUpdateSettings={updateSettings}
-            onUpdateEntities={handleUpdateEntities}
-            onDeleteSelected={handleDeleteSelection}
-            onDuplicateSelected={handleDuplicateSelected}
-            onAddLayer={handleAddLayer}
-            onUpdateLayer={handleUpdateLayer}
-            onDeleteLayer={handleDeleteLayer}
-            onSetActiveLayer={handleSetActiveLayer}
-            onLoadTemplate={handleLoadTemplate}
+      {isLocked ? (
+        <main className="flex-1 flex min-h-0 overflow-hidden relative bg-[#141920]">
+          <AuthModal
+            open={true}
+            required={true}
+            inline={true}
+            initialTab={authTab}
+            onTabChange={setAuthTab}
+            onClose={() => undefined}
+            onAuthSuccess={handleAuthSuccess}
           />
-        )}
-      </main>
+        </main>
+      ) : (
+        <>
+          <main className="flex-1 flex min-h-0 overflow-hidden relative">
+            <CadCanvas
+              ref={canvasRef}
+              doc={doc}
+              activeTool={activeTool}
+              activeBlock={activeBlock}
+              circleMode={circleMode}
+              dimRadiusMode={dimRadiusMode}
+              selectedIds={selectedIds}
+              settings={settings}
+              canUndo={history.past.length > 0}
+              canRedo={history.future.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onOpenProperties={handleOpenProperties}
+              onUpdateSettings={updateSettings}
+              onSetSelectedIds={setSelectedIds}
+              onCommitEntities={handleCommitEntities}
+              onCursorMove={handleCursorMove}
+              onPromptChange={handlePromptChange}
+              onLog={addLog}
+              onSelectTool={setActiveTool}
+            />
 
-      <CommandBar
-        ref={commandBarRef}
-        prompt={prompt}
-        options={promptOptions}
-        onTriggerOption={handleTriggerOption}
-        history={cmdLog}
-        onSubmitCommand={handleSubmitCommand}
-        unit={doc.unit}
-        onChangeUnit={handleChangeUnit}
-        settings={settings}
-        onUpdateSettings={updateSettings}
-        selectedCount={selectedIds.length}
-      />
+            {showInspector && (
+              <RightInspector
+                doc={doc}
+                selectedIds={selectedIds}
+                settings={settings}
+                activeTab={inspectorTab}
+                onChangeTab={setInspectorTab}
+                onUpdateSettings={updateSettings}
+                onUpdateEntities={handleUpdateEntities}
+                onDeleteSelected={handleDeleteSelection}
+                onDuplicateSelected={handleDuplicateSelected}
+                onAddLayer={handleAddLayer}
+                onUpdateLayer={handleUpdateLayer}
+                onDeleteLayer={handleDeleteLayer}
+                onSetActiveLayer={handleSetActiveLayer}
+                onLoadTemplate={handleLoadTemplate}
+              />
+            )}
+          </main>
+
+          <CommandBar
+            ref={commandBarRef}
+            prompt={prompt}
+            options={promptOptions}
+            onTriggerOption={handleTriggerOption}
+            history={cmdLog}
+            onSubmitCommand={handleSubmitCommand}
+            unit={doc.unit}
+            onChangeUnit={handleChangeUnit}
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            selectedCount={selectedIds.length}
+          />
+        </>
+      )}
 
       <AuthModal
         open={authModalOpen}
