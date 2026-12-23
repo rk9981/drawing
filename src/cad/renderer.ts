@@ -43,6 +43,10 @@ function getLineDash(lineType: LineType, scale = 1): number[] {
       return [5 * scale, 4 * scale];
     case 'center':
       return [16 * scale, 4 * scale, 3 * scale, 4 * scale];
+    case 'dashdot':
+      return [12 * scale, 4 * scale, 2 * scale, 4 * scale];
+    case 'phantom':
+      return [18 * scale, 4 * scale, 2 * scale, 4 * scale, 2 * scale, 4 * scale];
     case 'dotted':
       return [2 * scale, 4 * scale];
     default:
@@ -1355,15 +1359,21 @@ export function renderPreview(
     const angW = normalizeAngle(Math.atan2(to.y - from.y, to.x - from.x));
     const angDeg = radToDeg(angW);
 
-    // Solid bright rubber-band line
+    // Live rubber-band line (reflects active Line Type like Dotted / Dashed / Center)
     ctx.save();
-    ctx.setLineDash([]);
+    ctx.setLineDash(
+      preview.tool === 'line' || preview.tool === 'polyline'
+        ? getLineDash(settings.activeLineType ?? 'continuous', 1)
+        : []
+    );
+    ctx.lineCap = 'round';
     ctx.strokeStyle = settings.paperLight ? '#0284C7' : '#38BDF8';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(p1.x, p1.y);
     ctx.lineTo(p2.x, p2.y);
     ctx.stroke();
+    ctx.setLineDash([]);
 
     // Start anchor marker (crisp square)
     ctx.fillStyle = settings.paperLight ? '#FFFFFF' : '#0F172A';

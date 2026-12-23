@@ -987,12 +987,14 @@ export const CadCanvas = memo(
         const tool = toolRef.current;
         const pts = pointsRef.current;
         if (tool === 'polyline' && pts.length >= 2) {
+          const lt = settingsRef.current.activeLineType ?? 'continuous';
           const entity: CadEntity = {
             id: createId('pl'),
             layerId: docRef.current.activeLayerId,
             type: 'polyline',
             points: [...pts],
             closed: closePolyline && pts.length >= 3,
+            lineType: lt,
           };
           onCommitEntities([...docRef.current.entities, entity], closePolyline ? 'Polyline closed' : 'Polyline created');
         } else if (tool === 'spline' && pts.length >= 2) {
@@ -1103,6 +1105,7 @@ export const CadCanvas = memo(
               dynLengthRef.current || dynAngleRef.current ? resolveDynamicEndpoint(p1, pt) : pt;
             const len = Math.hypot(finalPt.x - p1.x, finalPt.y - p1.y);
             if (len > 1e-4) {
+              const lt = settingsRef.current.activeLineType ?? 'continuous';
               const line: CadEntity = {
                 id: createId('ln'),
                 layerId: activeLayerId,
@@ -1111,12 +1114,14 @@ export const CadCanvas = memo(
                 y1: p1.y,
                 x2: finalPt.x,
                 y2: finalPt.y,
+                lineType: lt,
               };
               const autoDim = createAutoDimensionForLine(p1, finalPt);
               const nextEntities = autoDim ? [...curDoc.entities, line, autoDim] : [...curDoc.entities, line];
+              const ltSuffix = lt !== 'continuous' ? ` (${lt})` : '';
               onCommitEntities(
                 nextEntities,
-                `Line ${formatNumber(len, 2)} ${curDoc.unit}`
+                `Line${ltSuffix} ${formatNumber(len, 2)} ${curDoc.unit}`
               );
               focusViewIfTiny((p1.x + finalPt.x) / 2, (p1.y + finalPt.y) / 2, len);
               // Chain continuously for multi-segment LINE drawing

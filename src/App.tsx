@@ -94,6 +94,7 @@ const DEFAULT_SETTINGS: DraftingSettings = {
   hatchPattern: 'ansi31',
   hatchSpacing: 3.5,
   hatchDashStyle: 'solid',
+  activeLineType: 'continuous',
 };
 
 function loadDocumentForUser(user: LocalUser | null): CadDocument {

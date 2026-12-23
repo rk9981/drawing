@@ -3,7 +3,7 @@ export interface Point2D {
   y: number;
 }
 
-export type LineType = 'continuous' | 'dashed' | 'center' | 'hidden' | 'dotted';
+export type LineType = 'continuous' | 'dotted' | 'dashed' | 'hidden' | 'center' | 'dashdot' | 'phantom';
 
 export type DrawingUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft';
 
@@ -370,6 +370,7 @@ export interface DraftingSettings {
   hatchPattern: HatchPattern;
   hatchSpacing: number;
   hatchDashStyle: HatchDashStyle;
+  activeLineType: LineType;
 }
 
 export interface BoundingBox {
@@ -460,10 +461,12 @@ export const LINE_WEIGHTS = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0];
 
 export const LINE_TYPES: Array<{ id: LineType; label: string }> = [
   { id: 'continuous', label: 'Continuous' },
-  { id: 'dashed', label: 'Dashed' },
-  { id: 'center', label: 'Center' },
-  { id: 'hidden', label: 'Hidden' },
   { id: 'dotted', label: 'Dotted' },
+  { id: 'dashed', label: 'Dashed' },
+  { id: 'hidden', label: 'Hidden' },
+  { id: 'center', label: 'Center' },
+  { id: 'dashdot', label: 'Dash-Dot' },
+  { id: 'phantom', label: 'Phantom' },
 ];
 
 export const DIM_FONT_FAMILIES: Array<{ id: DimFontFamily; label: string }> = [

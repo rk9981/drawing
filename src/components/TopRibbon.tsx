@@ -214,8 +214,10 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const [outputMenuOpen, setOutputMenuOpen] = useState(false);
   const [pdfOrientation, setPdfOrientation] = useState<PdfOrientation>('landscape');
   const [circleMenuOpen, setCircleMenuOpen] = useState(false);
+  const [lineMenuOpen, setLineMenuOpen] = useState(false);
   const [layerMenuOpen, setLayerMenuOpen] = useState(false);
   const [circleMenuPos, setCircleMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [lineMenuPos, setLineMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [layerMenuPos, setLayerMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(docName);
@@ -224,6 +226,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const outputMenuRef = useRef<HTMLDivElement>(null);
   const circleMenuRef = useRef<HTMLDivElement>(null);
+  const lineMenuRef = useRef<HTMLDivElement>(null);
   const layerMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -237,6 +240,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
       if (accountMenuRef.current && !accountMenuRef.current.contains(target)) setAccountMenuOpen(false);
       if (outputMenuRef.current && !outputMenuRef.current.contains(target)) setOutputMenuOpen(false);
       if (circleMenuRef.current && !circleMenuRef.current.contains(target)) setCircleMenuOpen(false);
+      if (lineMenuRef.current && !lineMenuRef.current.contains(target)) setLineMenuOpen(false);
       if (layerMenuRef.current && !layerMenuRef.current.contains(target)) setLayerMenuOpen(false);
     };
     window.addEventListener('mousedown', handleOutside);
@@ -834,13 +838,122 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 icon={<MousePointer2 className="w-5 h-5 text-[#4ADE80]" />}
                 onClick={() => onSelectTool('select')}
               />
-              <BigBtn
-                active={activeTool === 'line'}
-                label="Line"
-                shortcut="L"
-                icon={<Minus className="w-6 h-6 -rotate-45 text-[#E2E8F0]" />}
-                onClick={() => onSelectTool('line')}
-              />
+              {/* Line Split Button with Continuous / Dotted / Dashed / Hidden / Center / Dash-Dot / Phantom */}
+              <div className="relative" ref={lineMenuRef}>
+                {(() => {
+                  const activeLt: LineType = settings.activeLineType ?? 'continuous';
+                  const dashAttr = (lt: LineType): string | undefined => {
+                    switch (lt) {
+                      case 'dotted':
+                        return '1.5 3';
+                      case 'dashed':
+                        return '6 3';
+                      case 'hidden':
+                        return '3 2.5';
+                      case 'center':
+                        return '8 2.5 2 2.5';
+                      case 'dashdot':
+                        return '6 2.5 1.5 2.5';
+                      case 'phantom':
+                        return '8 2 1.5 2 1.5 2';
+                      default:
+                        return undefined;
+                    }
+                  };
+                  const ltLabel =
+                    activeLt === 'continuous'
+                      ? 'Line'
+                      : LINE_TYPES.find((t) => t.id === activeLt)?.label ?? 'Line';
+                  return (
+                    <>
+                      <div
+                        className={`flex flex-col items-center justify-center min-w-[48px] h-[64px] px-1 rounded-[2px] border transition-colors ${
+                          activeTool === 'line'
+                            ? 'bg-[#2C4B72] border-[#4A90D9] text-white'
+                            : 'border-transparent text-[#DCE2EA] hover:bg-[#495363] hover:border-[#606B7E]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectTool('line')}
+                          title={`Line: ${ltLabel} (L) — click arrow below to choose Dotted, Dashed, Center, etc.`}
+                          className="flex flex-col items-center justify-center cursor-pointer"
+                        >
+                          <svg viewBox="0 0 24 24" className="w-5 h-5 text-[#E2E8F0]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                            <line
+                              x1="3"
+                              y1="21"
+                              x2="21"
+                              y2="3"
+                              strokeDasharray={dashAttr(activeLt)}
+                            />
+                          </svg>
+                          <span className="text-[10px] leading-[12px] mt-0.5 whitespace-nowrap">
+                            {ltLabel}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            const r = e.currentTarget.parentElement?.getBoundingClientRect();
+                            if (r) setLineMenuPos({ left: r.left, top: r.bottom + 2 });
+                            setLineMenuOpen((v) => !v);
+                          }}
+                          title="Choose line type (Dotted, Dashed, Center, Hidden, Dash-Dot, Phantom)"
+                          className="flex items-center justify-center w-full h-3 hover:text-white cursor-pointer"
+                        >
+                          <ChevronDown className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                      {lineMenuOpen && lineMenuPos && (
+                        <div
+                          style={{ left: lineMenuPos.left, top: lineMenuPos.top }}
+                          className="fixed w-52 bg-[#2D3540] border border-[#525E71] shadow-2xl py-1 z-[100] text-[11px] text-[#E6EAF0]"
+                        >
+                          <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-[#94A3B8] border-b border-[#404A58]">
+                            Line Type
+                          </div>
+                          {LINE_TYPES.map((lt) => {
+                            const isSelected = activeLt === lt.id;
+                            return (
+                              <button
+                                key={lt.id}
+                                type="button"
+                                onClick={() => {
+                                  onUpdateSettings({ activeLineType: lt.id });
+                                  onSelectTool('line');
+                                  setLineMenuOpen(false);
+                                }}
+                                className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[#2C4B72] text-left cursor-pointer ${
+                                  isSelected ? 'bg-[#2C4B72]/60 text-[#38BDF8] font-semibold' : ''
+                                }`}
+                              >
+                                <span className="whitespace-nowrap">{lt.label}</span>
+                                <svg
+                                  viewBox="0 0 64 8"
+                                  className={`w-16 h-2.5 shrink-0 ${isSelected ? 'text-[#38BDF8]' : 'text-[#CBD5E1]'}`}
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                >
+                                  <line
+                                    x1="2"
+                                    y1="4"
+                                    x2="62"
+                                    y2="4"
+                                    strokeDasharray={dashAttr(lt.id)}
+                                  />
+                                </svg>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
               <BigBtn
                 active={activeTool === 'polyline'}
                 label="Polyline"
@@ -962,6 +1075,64 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                   shortcut="H"
                   icon={<Grid className="w-3.5 h-3.5 text-[#94A3B8]" />}
                   onClick={() => onSelectTool('hatch')}
+                />
+              </div>
+
+              <div className="flex flex-col justify-center gap-0.5 pl-0.5 border-l border-[#4B5565]/70 ml-0.5">
+                <MiniBtn
+                  active={activeTool === 'hatch' && settings.hatchPattern === 'concrete'}
+                  label="Concrete"
+                  shortcut="RCC Hatch Symbol"
+                  icon={
+                    <svg viewBox="0 0 14 14" className="w-3.5 h-3.5 text-[#FACC15]" fill="none" stroke="currentColor" strokeWidth="1.2">
+                      <polygon points="3,4 7,3 5,7" />
+                      <polygon points="8,9 12,8 10,12" />
+                      <circle cx="10.5" cy="3.5" r="0.8" fill="currentColor" stroke="none" />
+                      <circle cx="3.5" cy="10.5" r="0.8" fill="currentColor" stroke="none" />
+                    </svg>
+                  }
+                  onClick={() => {
+                    onUpdateSettings({ hatchPattern: 'concrete' });
+                    onSelectTool('hatch');
+                  }}
+                />
+                <MiniBtn
+                  active={activeTool === 'hatch' && settings.hatchPattern === 'sand'}
+                  label="Sand"
+                  shortcut="Sand Hatch Symbol"
+                  icon={
+                    <svg viewBox="0 0 14 14" className="w-3.5 h-3.5 text-[#FB923C]" fill="currentColor">
+                      <circle cx="2.5" cy="3" r="0.9" />
+                      <circle cx="7" cy="2.5" r="0.8" />
+                      <circle cx="11.5" cy="4" r="0.9" />
+                      <circle cx="4.5" cy="7" r="0.9" />
+                      <circle cx="9.5" cy="7.5" r="0.8" />
+                      <circle cx="2.5" cy="11" r="0.8" />
+                      <circle cx="7" cy="11.5" r="0.9" />
+                      <circle cx="11.5" cy="10.5" r="0.8" />
+                    </svg>
+                  }
+                  onClick={() => {
+                    onUpdateSettings({ hatchPattern: 'sand' });
+                    onSelectTool('hatch');
+                  }}
+                />
+                <MiniBtn
+                  active={activeTool === 'hatch' && settings.hatchPattern === 'steel'}
+                  label="Steel"
+                  shortcut="Steel / Metal Hatch Symbol"
+                  icon={
+                    <svg viewBox="0 0 14 14" className="w-3.5 h-3.5 text-[#38BDF8]" fill="none" stroke="currentColor" strokeWidth="1.2">
+                      <line x1="1" y1="11" x2="11" y2="1" />
+                      <line x1="3" y1="13" x2="13" y2="3" />
+                      <line x1="1" y1="6" x2="6" y2="1" />
+                      <line x1="8" y1="13" x2="13" y2="8" />
+                    </svg>
+                  }
+                  onClick={() => {
+                    onUpdateSettings({ hatchPattern: 'steel' });
+                    onSelectTool('hatch');
+                  }}
                 />
               </div>
 
