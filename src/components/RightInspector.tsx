@@ -12,7 +12,8 @@ import {
 import { formatNumber, radToDeg, degToRad } from '../cad/geometry';
 import { CAD_TEMPLATES } from '../cad/templates';
 import {
-  ACI_COLORS,
+  CAD_COLORS,
+  HATCH_PATTERNS,
   LINE_TYPES,
   LINE_WEIGHTS,
   type CadDocument,
@@ -63,7 +64,7 @@ const NumField: React.FC<{
   </label>
 );
 
-export const RightInspector: React.FC<RightInspectorProps> = ({
+export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
   doc,
   selectedIds,
   settings,
@@ -226,17 +227,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         onChange={(e) => onUpdateSettings({ hatchPattern: e.target.value as HatchPattern })}
                         className="bg-[#16191E] border border-[#303744] rounded px-2 py-1 text-xs text-[#E6EAF0]"
                       >
-                        <option value="ansi31">ANSI31</option>
-                        <option value="cross">Cross</option>
-                        <option value="horizontal">Horizontal</option>
-                        <option value="vertical">Vertical</option>
-                        <option value="dots">Dots</option>
+                        {HATCH_PATTERNS.map((p) => (
+                          <option key={p.id} value={p.id}>{p.label}</option>
+                        ))}
                       </select>
                     </label>
                     <NumField
                       label="Hatch Spacing"
+                      step={0.5}
                       value={settings.hatchSpacing}
-                      onChange={(n) => onUpdateSettings({ hatchSpacing: Math.max(1, n) })}
+                      onChange={(n) => onUpdateSettings({ hatchSpacing: Math.max(0.5, Math.min(50, n)) })}
                     />
                   </div>
                 </div>
@@ -336,7 +336,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       </button>
                     </div>
                     <div className="grid grid-cols-8 gap-1">
-                      {ACI_COLORS.map((c) => {
+                      {CAD_COLORS.map((c) => {
                         const isActive = single?.color?.toUpperCase() === c.hex.toUpperCase();
                         return (
                           <button
@@ -600,19 +600,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                             }
                             className="bg-[#16191E] border border-[#303744] rounded px-2 py-1 text-xs text-[#E6EAF0]"
                           >
-                            <option value="ansi31">ANSI31</option>
-                            <option value="cross">Cross</option>
-                            <option value="horizontal">Horizontal</option>
-                            <option value="vertical">Vertical</option>
-                            <option value="dots">Dots</option>
+                            {HATCH_PATTERNS.map((p) => (
+                              <option key={p.id} value={p.id}>{p.label}</option>
+                            ))}
                           </select>
                         </label>
                         <NumField
                           label="Spacing"
+                          step={0.5}
                           value={single.spacing}
                           onChange={(v) =>
                             onUpdateEntities([single.id], (e) =>
-                              e.type === 'hatch' ? { ...e, spacing: Math.max(1, v) } : e
+                              e.type === 'hatch' ? { ...e, spacing: Math.max(0.5, Math.min(50, v)) } : e
                             )
                           }
                         />
@@ -900,4 +899,4 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       </div>
     </aside>
   );
-};
+});

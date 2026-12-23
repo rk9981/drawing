@@ -192,7 +192,32 @@ export interface RadialDimensionEntity extends BaseEntity {
   textHeight: number;
 }
 
-export type HatchPattern = 'ansi31' | 'cross' | 'horizontal' | 'vertical' | 'dots';
+export type HatchPattern =
+  | 'ansi31'
+  | 'cross'
+  | 'horizontal'
+  | 'vertical'
+  | 'dots'
+  | 'concrete'
+  | 'granular'
+  | 'sand'
+  | 'steel'
+  | 'brick'
+  | 'soil';
+
+export const HATCH_PATTERNS: Array<{ id: HatchPattern; label: string }> = [
+  { id: 'ansi31', label: 'Diagonal (45°)' },
+  { id: 'cross', label: 'Cross Hatch' },
+  { id: 'concrete', label: 'RCC / Concrete' },
+  { id: 'granular', label: 'Granular / Gravel' },
+  { id: 'sand', label: 'Sand' },
+  { id: 'steel', label: 'Steel / Metal' },
+  { id: 'brick', label: 'Brick Masonry' },
+  { id: 'soil', label: 'Soil / Earth' },
+  { id: 'horizontal', label: 'Horizontal' },
+  { id: 'vertical', label: 'Vertical' },
+  { id: 'dots', label: 'Dots' },
+];
 
 export interface HatchEntity extends BaseEntity {
   type: 'hatch';
@@ -202,6 +227,8 @@ export interface HatchEntity extends BaseEntity {
   height: number;
   pattern: HatchPattern;
   spacing: number;
+  shape?: 'rect' | 'circle' | 'polygon';
+  points?: Point2D[];
 }
 
 export interface XLineEntity extends BaseEntity {
@@ -397,24 +424,28 @@ export interface ExactDrawConfig {
   circleIsDiameter: boolean;
 }
 
-/** Authentic AutoCAD ACI-inspired color swatches */
-export const ACI_COLORS: Array<{ name: string; hex: string }> = [
+/** Standard CAD color swatches (20 colors) */
+export const CAD_COLORS: Array<{ name: string; hex: string }> = [
   { name: 'White', hex: '#FFFFFF' },
-  { name: 'Red', hex: '#FF4D4D' },
-  { name: 'Yellow', hex: '#FACC15' },
-  { name: 'Green', hex: '#4ADE80' },
-  { name: 'Cyan', hex: '#22D3EE' },
-  { name: 'Blue', hex: '#60A5FA' },
-  { name: 'Magenta', hex: '#E879F9' },
-  { name: 'Orange', hex: '#FB923C' },
   { name: 'Light Gray', hex: '#CBD5E1' },
   { name: 'Gray', hex: '#94A3B8' },
-  { name: 'Teal', hex: '#2DD4BF' },
-  { name: 'Dark Green', hex: '#22C55E' },
-  { name: 'Sky', hex: '#38BDF8' },
-  { name: 'Amber', hex: '#F59E0B' },
-  { name: 'Rose', hex: '#FB7185' },
+  { name: 'Slate', hex: '#64748B' },
   { name: 'Ink Black', hex: '#111827' },
+  { name: 'Red', hex: '#FF4D4D' },
+  { name: 'Crimson', hex: '#DC2626' },
+  { name: 'Rose', hex: '#FB7185' },
+  { name: 'Orange', hex: '#FB923C' },
+  { name: 'Amber', hex: '#F59E0B' },
+  { name: 'Yellow', hex: '#FACC15' },
+  { name: 'Lime', hex: '#A3E635' },
+  { name: 'Green', hex: '#4ADE80' },
+  { name: 'Emerald', hex: '#22C55E' },
+  { name: 'Teal', hex: '#2DD4BF' },
+  { name: 'Cyan', hex: '#22D3EE' },
+  { name: 'Sky', hex: '#38BDF8' },
+  { name: 'Blue', hex: '#60A5FA' },
+  { name: 'Violet', hex: '#A78BFA' },
+  { name: 'Magenta', hex: '#E879F9' },
 ];
 
 export const LINE_WEIGHTS = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0];

@@ -58,8 +58,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ACI_COLORS,
+  CAD_COLORS,
   DIM_FONT_FAMILIES,
+  HATCH_PATTERNS,
   LINE_TYPES,
   LINE_WEIGHTS,
   type BlockId,
@@ -146,7 +147,7 @@ const RIBBON_TABS: Array<{ id: RibbonTabId; label: string }> = [
   { id: 'output', label: 'Output' },
 ];
 
-export const TopRibbon: React.FC<TopRibbonProps> = ({
+export const TopRibbon = React.memo<TopRibbonProps>(({
   docName,
   docUnit,
   onChangeUnit,
@@ -242,7 +243,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
   };
 
   const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0];
-  const dwgTabLabel = docName.toLowerCase().endsWith('.dlc') ? docName : `${docName}.dlc`;
+  const fileTabLabel = docName.toLowerCase().endsWith('.dlc') ? docName : `${docName}.dlc`;
 
   const BigBtn: React.FC<{
     active?: boolean;
@@ -505,7 +506,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
               title="Click to rename drawing"
               className="font-medium text-[#E2E8F0] hover:text-white truncate max-w-[240px] cursor-pointer"
             >
-              [{dwgTabLabel}]
+              [{fileTabLabel}]
             </button>
           )}
         </div>
@@ -615,32 +616,54 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
       </div>
 
       {/* Row 2: Ribbon Tab Strip */}
-      <div className="h-[24px] bg-[#2C333E] border-b border-[#444F60] px-2 flex items-end gap-0.5 overflow-x-auto cad-scroll">
-        {RIBBON_TABS.map((t) => {
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`px-3 h-[21px] text-[11px] rounded-t-[2px] transition-colors whitespace-nowrap shrink-0 cursor-pointer border border-b-0 ${
-                active
-                  ? 'bg-[#3B4453] border-[#525E71] text-white font-medium relative top-[1px]'
-                  : 'border-transparent text-[#B8C2CF] hover:text-white hover:bg-[#353E4B]'
-              }`}
-            >
-              {t.label}
-            </button>
-          );
-        })}
+      <div className="h-[24px] bg-[#2C333E] border-b border-[#444F60] px-2 flex items-center justify-between gap-2">
+        <div className="flex items-end gap-0.5 h-full overflow-x-auto cad-scroll min-w-0">
+          {RIBBON_TABS.map((t) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`px-3 h-[21px] text-[11px] rounded-t-[2px] whitespace-nowrap shrink-0 cursor-pointer border border-b-0 ${
+                  active
+                    ? 'bg-[#3B4453] border-[#525E71] text-white font-medium relative top-[1px]'
+                    : 'border-transparent text-[#B8C2CF] hover:text-white hover:bg-[#353E4B]'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => onSelectTool('select')}
+          title="Select tool — click objects or drag box (Esc)"
+          className={`flex items-center gap-1 px-2.5 h-[19px] rounded-[2px] text-[10.5px] font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTool === 'select'
+              ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+              : 'bg-[#252B34] hover:bg-[#3A4557] border-[#525E71] text-[#E6EAF0]'
+          }`}
+        >
+          <MousePointer2 className="w-3 h-3 text-[#4ADE80]" />
+          <span>Select</span>
+        </button>
       </div>
 
-      {/* Row 3: Authentic AutoCAD 2020 Ribbon Content */}
+      {/* Row 3: Ribbon Content */}
       <div className="h-[88px] bg-[#3B4453] border-b border-[#222831] flex items-stretch overflow-x-auto cad-scroll">
         {activeTab === 'home' && (
           <>
             {/* DRAW PANEL */}
             <Panel title="Draw">
+              <BigBtn
+                active={activeTool === 'select'}
+                label="Select"
+                shortcut="Esc"
+                icon={<MousePointer2 className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={() => onSelectTool('select')}
+              />
               <BigBtn
                 active={activeTool === 'line'}
                 label="Line"
@@ -1023,7 +1046,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
               </div>
             </Panel>
 
-            {/* LAYERS PANEL (Authentic AutoCAD 2020) */}
+            {/* LAYERS PANEL */}
             <Panel title="Layers">
               <BigBtn
                 label="Layer Props"
@@ -1137,10 +1160,10 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
                     title={hasSelection ? 'Selected Object Color' : 'Active Layer Color (New Lines)'}
                     className="flex-1 h-[19px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-[#E2E8F0] cursor-pointer"
                   >
-                    {!ACI_COLORS.some((c) => c.hex.toLowerCase() === activeColor.toLowerCase()) && (
+                    {!CAD_COLORS.some((c) => c.hex.toLowerCase() === activeColor.toLowerCase()) && (
                       <option value={activeColor}>Custom {activeColor.toUpperCase()}</option>
                     )}
-                    {ACI_COLORS.map((c) => (
+                    {CAD_COLORS.map((c) => (
                       <option key={c.hex} value={c.hex}>
                         {c.name}
                       </option>
@@ -1532,29 +1555,31 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
             <Panel title="Color & Text">
               <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
                 <span className="leading-none">
-                  {hasSelection ? 'Selected Color' : 'Line Color'}
+                  {hasSelection ? 'Selected Color (20)' : 'Line Color (20)'}
                 </span>
-                <div className="grid grid-cols-5 gap-1">
-                  {['#FFFFFF', '#FF4D4D', '#FACC15', '#4ADE80', '#22D3EE', '#60A5FA', '#E879F9', '#FB923C', '#111827'].map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => onApplyColor(hex)}
-                      title={`Set color ${hex}`}
-                      style={{ backgroundColor: hex }}
-                      className={`w-[16px] h-[16px] rounded-[2px] border cursor-pointer ${
-                        activeColor.toLowerCase() === hex.toLowerCase()
-                          ? 'border-white ring-1 ring-[#38BDF8] scale-110'
-                          : 'border-[#525E71] hover:border-white'
-                      }`}
-                    />
-                  ))}
+                <div className="flex items-center gap-1">
+                  <div className="grid grid-cols-10 gap-0.5">
+                    {CAD_COLORS.map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        onClick={() => onApplyColor(c.hex)}
+                        title={`${c.name} (${c.hex})`}
+                        style={{ backgroundColor: c.hex }}
+                        className={`w-[15px] h-[15px] rounded-[2px] border cursor-pointer ${
+                          activeColor.toLowerCase() === c.hex.toLowerCase()
+                            ? 'border-white ring-1 ring-[#38BDF8] scale-110'
+                            : 'border-[#525E71] hover:border-white'
+                        }`}
+                      />
+                    ))}
+                  </div>
                   <input
                     type="color"
                     value={activeColor}
                     onChange={(e) => onApplyColor(e.target.value)}
                     title="Pick any custom color"
-                    className="w-[16px] h-[16px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                    className="w-[18px] h-[32px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer shrink-0"
                   />
                 </div>
               </div>
@@ -1834,6 +1859,104 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
                 </label>
               </div>
             </Panel>
+            <Panel title="Hatch & Civil Symbols">
+              <div className="flex items-center gap-2 px-1 h-full">
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      ['concrete', 'RCC'],
+                      ['granular', 'Granular'],
+                      ['sand', 'Sand'],
+                      ['steel', 'Steel'],
+                      ['brick', 'Brick'],
+                      ['soil', 'Soil'],
+                      ['ansi31', 'Diag 45°'],
+                      ['cross', 'Cross'],
+                    ] as const
+                  ).map(([id, shortLabel]) => {
+                    const active = settings.hatchPattern === id && activeTool === 'hatch';
+                    const selected = settings.hatchPattern === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings({ hatchPattern: id });
+                          onSelectTool('hatch');
+                        }}
+                        title={`Set hatch to ${HATCH_PATTERNS.find((p) => p.id === id)?.label ?? shortLabel} and click inside any shape`}
+                        className={`h-[24px] px-2 rounded-[2px] border text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#1D4ED8] border-[#60A5FA] text-white'
+                            : selected
+                              ? 'bg-[#334155] border-[#60A5FA] text-[#E6EAF0]'
+                              : 'bg-[#252B34] hover:bg-[#334155] border-[#525E71] text-[#CBD5E1]'
+                        }`}
+                      >
+                        {shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-col justify-center gap-1 pl-1 border-l border-[#4B5565] text-[10px] text-[#CBD5E1]">
+                  <select
+                    value={settings.hatchPattern}
+                    onChange={(e) => {
+                      onUpdateSettings({ hatchPattern: e.target.value as HatchPattern });
+                      onSelectTool('hatch');
+                    }}
+                    title="All hatch symbols"
+                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white cursor-pointer"
+                  >
+                    {HATCH_PATTERNS.map((p) => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#94A3B8]">Density</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          hatchSpacing: Math.max(0.5, Math.round(settings.hatchSpacing * 0.75 * 10) / 10),
+                        })
+                      }
+                      title="More dense (closer hatch lines)"
+                      className="w-5 h-[20px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] rounded-[2px] text-[11px] font-bold text-white cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={50}
+                      step={0.5}
+                      value={settings.hatchSpacing}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (Number.isFinite(n) && n >= 0.5) {
+                          onUpdateSettings({ hatchSpacing: Math.min(50, n) });
+                        }
+                      }}
+                      title="Hatch spacing (smaller = denser lines)"
+                      className="w-11 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white text-center"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          hatchSpacing: Math.min(50, Math.round(settings.hatchSpacing * 1.3 * 10) / 10),
+                        })
+                      }
+                      title="Less dense (wider hatch lines)"
+                      className="w-5 h-[20px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] rounded-[2px] text-[11px] font-bold text-white cursor-pointer"
+                    >
+                      −
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </Panel>
             <Panel title="Units & Defaults" last>
               <div className="flex items-center gap-2.5 px-1 text-[10px] text-[#CBD5E1]">
                 <label className="flex flex-col gap-0.5">
@@ -1919,20 +2042,6 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
                     onChange={(e) => { const n = Number(e.target.value); if (n >= 1) onUpdateSettings({ textHeight: n }); }}
                     className="w-12 h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
                   />
-                </label>
-                <label className="flex flex-col gap-0.5">
-                  <span>Hatch</span>
-                  <select
-                    value={settings.hatchPattern}
-                    onChange={(e) => onUpdateSettings({ hatchPattern: e.target.value as HatchPattern })}
-                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] text-white"
-                  >
-                    <option value="ansi31">ANSI31</option>
-                    <option value="cross">Cross</option>
-                    <option value="horizontal">Horiz</option>
-                    <option value="vertical">Vert</option>
-                    <option value="dots">Dots</option>
-                  </select>
                 </label>
               </div>
             </Panel>
@@ -2320,7 +2429,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
           Start
         </button>
         <div className="px-2.5 h-[20px] bg-[#212830] text-[#E6EAF0] border border-b-0 border-[#424E60] rounded-t-[2px] flex items-center gap-2 font-medium relative top-[1px]">
-          <span className="truncate max-w-[200px]">{dwgTabLabel}</span>
+          <span className="truncate max-w-[200px]">{fileTabLabel}</span>
           <button
             type="button"
             onClick={onNewDrawing}
@@ -2341,4 +2450,6 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
       </div>
     </header>
   );
-};
+});
+
+TopRibbon.displayName = 'TopRibbon';

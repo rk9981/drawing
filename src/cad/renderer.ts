@@ -113,7 +113,7 @@ export function renderGrid(
     ctx.stroke();
   }
 
-  // World Origin X (Red) and Y (Green) axes like AutoCAD Model Space
+  // World Origin X (Red) and Y (Green) axes
   const origin = worldToScreen({ x: 0, y: 0 }, vp);
   const ox = Math.round(origin.x) + 0.5;
   const oy = Math.round(origin.y) + 0.5;
@@ -143,7 +143,7 @@ export function renderUcsIcon(ctx: CanvasRenderingContext2D, height: number, pap
   const len = 46;
 
   ctx.save();
-  // Origin box (authentic AutoCAD 2020 hairline square)
+  // Origin box (hairline square)
   ctx.strokeStyle = paperLight ? '#334155' : '#CBD5E1';
   ctx.lineWidth = 1.25;
   ctx.strokeRect(x - 4, y - 4, 8, 8);
@@ -184,6 +184,219 @@ export function renderUcsIcon(ctx: CanvasRenderingContext2D, height: number, pap
   ctx.fillText('X', x + len + 7, y + 3);
   ctx.fillText('Y', x - 3, y - len - 8);
   ctx.restore();
+}
+
+// Seamless offscreen CanvasPattern cache for instant O(1) hatch rendering
+const hatchPatternCache = new Map<string, CanvasPattern | null>();
+const MAX_HATCH_CACHE = 180;
+
+function hatchHash(a: number, b: number, c: number): number {
+  const s = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+function getHatchCanvasPattern(
+  targetCtx: CanvasRenderingContext2D,
+  pat: string,
+  rawStepPx: number,
+  color: string,
+  alpha: number
+): CanvasPattern | null {
+  // Quantize spacing into tight integer buckets so zooming reuses cached tiles cleanly
+  const qStep = Math.max(3, Math.min(48, Math.round(rawStepPx)));
+  const key = `${pat}|${qStep}|${color}|${alpha.toFixed(2)}`;
+  if (hatchPatternCache.has(key)) {
+    return hatchPatternCache.get(key) ?? null;
+  }
+
+  let tw = 32;
+  let th = 32;
+  if (pat === 'ansi31' || pat === 'cross') {
+    tw = th = qStep;
+  } else if (pat === 'steel') {
+    tw = th = Math.max(12, Math.min(72, Math.round(qStep * 2.4)));
+  } else if (pat === 'horizontal') {
+    tw = 16;
+    th = qStep;
+  } else if (pat === 'vertical') {
+    tw = qStep;
+    th = 16;
+  } else if (pat === 'dots') {
+    tw = th = Math.max(5, Math.min(36, qStep));
+  } else if (pat === 'sand') {
+    tw = th = Math.max(36, Math.min(96, Math.round(qStep * 9)));
+  } else if (pat === 'concrete') {
+    tw = th = Math.max(56, Math.min(128, Math.round(qStep * 14)));
+  } else if (pat === 'granular') {
+    tw = th = Math.max(48, Math.min(112, Math.round(qStep * 11)));
+  } else if (pat === 'brick') {
+    const ch = Math.max(6, Math.min(32, Math.round(qStep * 1.5)));
+    tw = Math.max(14, Math.round(ch * 2.1));
+    th = ch * 2;
+  } else if (pat === 'soil') {
+    const cell = Math.max(14, Math.min(44, Math.round(qStep * 2.8)));
+    tw = th = cell * 2;
+  }
+
+  const tile = document.createElement('canvas');
+  tile.width = tw;
+  tile.height = th;
+  const t = tile.getContext('2d');
+  if (!t) return null;
+
+  t.strokeStyle = color;
+  t.fillStyle = color;
+  t.lineWidth = 0.9;
+  t.globalAlpha = alpha;
+  t.lineCap = 'round';
+  t.lineJoin = 'round';
+
+  if (pat === 'ansi31' || pat === 'cross') {
+    t.beginPath();
+    t.moveTo(0, th);
+    t.lineTo(tw, 0);
+    t.moveTo(-tw, th);
+    t.lineTo(tw, -th);
+    t.moveTo(0, th * 2);
+    t.lineTo(tw * 2, 0);
+    if (pat === 'cross') {
+      t.moveTo(0, 0);
+      t.lineTo(tw, th);
+      t.moveTo(-tw, 0);
+      t.lineTo(tw, th * 2);
+      t.moveTo(0, -th);
+      t.lineTo(tw * 2, th);
+    }
+    t.stroke();
+  } else if (pat === 'steel') {
+    const gap = Math.max(2.5, tw * 0.24);
+    t.beginPath();
+    for (const off of [-tw, 0, tw]) {
+      t.moveTo(off, th);
+      t.lineTo(off + tw, 0);
+      t.moveTo(off + gap, th);
+      t.lineTo(off + gap + tw, 0);
+    }
+    t.stroke();
+  } else if (pat === 'horizontal') {
+    const y = Math.floor(th * 0.5) + 0.5;
+    t.beginPath();
+    t.moveTo(0, y);
+    t.lineTo(tw, y);
+    t.stroke();
+  } else if (pat === 'vertical') {
+    const x = Math.floor(tw * 0.5) + 0.5;
+    t.beginPath();
+    t.moveTo(x, 0);
+    t.lineTo(x, th);
+    t.stroke();
+  } else if (pat === 'dots') {
+    t.fillRect(tw * 0.5 - 0.9, th * 0.5 - 0.9, 1.8, 1.8);
+  } else if (pat === 'sand') {
+    const count = Math.max(36, Math.round((tw * th) / 70));
+    for (let i = 0; i < count; i++) {
+      const rx = hatchHash(i, 1, qStep) * tw;
+      const ry = hatchHash(i, 2, qStep) * th;
+      const sz = i % 4 === 0 ? 1.6 : 1.05;
+      t.fillRect(rx, ry, sz, sz);
+    }
+  } else if (pat === 'concrete') {
+    // Authentic RCC / Concrete: crisp crushed-aggregate triangles + fine sand stippling
+    const grid = 3;
+    const cell = tw / grid;
+    for (let r = 0; r < grid; r++) {
+      for (let c = 0; c < grid; c++) {
+        const cx = (c + 0.2 + hatchHash(c, r, 1) * 0.6) * cell;
+        const cy = (r + 0.2 + hatchHash(c, r, 2) * 0.6) * cell;
+        const rad = cell * (0.19 + hatchHash(c, r, 3) * 0.14);
+        const rot = hatchHash(c, r, 4) * Math.PI * 2;
+        const a0 = rot;
+        const a1 = rot + 1.85 + hatchHash(c, r, 5) * 0.45;
+        const a2 = rot + 4.0 + hatchHash(c, r, 6) * 0.5;
+        t.beginPath();
+        t.moveTo(cx + Math.cos(a0) * rad, cy + Math.sin(a0) * rad);
+        t.lineTo(cx + Math.cos(a1) * rad * 0.9, cy + Math.sin(a1) * rad * 0.9);
+        t.lineTo(cx + Math.cos(a2) * rad * 1.1, cy + Math.sin(a2) * rad * 1.1);
+        t.closePath();
+        t.stroke();
+      }
+    }
+    const dotCount = 34;
+    for (let i = 0; i < dotCount; i++) {
+      const dx = hatchHash(i, 11, qStep) * tw;
+      const dy = hatchHash(i, 17, qStep) * th;
+      t.fillRect(dx, dy, 1.4, 1.4);
+    }
+  } else if (pat === 'granular') {
+    // Packed rounded gravel pebbles wrapped seamlessly across edges
+    const rows = 4;
+    const cols = 4;
+    const cw = tw / cols;
+    const ch = th / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const stagger = (r % 2) * cw * 0.5;
+        const cx = (c * cw + stagger + cw * 0.35 + hatchHash(c, r, 1) * cw * 0.25) % tw;
+        const cy = r * ch + ch * 0.35 + hatchHash(c, r, 2) * ch * 0.25;
+        const rx = cw * (0.28 + hatchHash(c, r, 3) * 0.12);
+        const ry = ch * (0.22 + hatchHash(c, r, 4) * 0.1);
+        const ang = hatchHash(c, r, 5) * Math.PI;
+        for (const ox of [-tw, 0, tw]) {
+          for (const oy of [-th, 0, th]) {
+            const px = cx + ox;
+            const py = cy + oy;
+            if (px + rx < -1 || px - rx > tw + 1 || py + ry < -1 || py - ry > th + 1) continue;
+            t.beginPath();
+            t.ellipse(px, py, rx, ry, ang, 0, Math.PI * 2);
+            t.stroke();
+          }
+        }
+      }
+    }
+  } else if (pat === 'brick') {
+    const ch = th / 2;
+    t.beginPath();
+    t.moveTo(0, 0.5);
+    t.lineTo(tw, 0.5);
+    t.moveTo(0, ch + 0.5);
+    t.lineTo(tw, ch + 0.5);
+    t.moveTo(0.5, 0);
+    t.lineTo(0.5, ch);
+    t.moveTo(tw * 0.5, ch);
+    t.lineTo(tw * 0.5, th);
+    t.stroke();
+  } else if (pat === 'soil') {
+    const cell = tw / 2;
+    const step = cell / 3.5;
+    t.beginPath();
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 2; c++) {
+        const bx = c * cell;
+        const by = r * cell;
+        if ((r + c) % 2 === 0) {
+          for (let k = 0; k < 3; k++) {
+            const yy = by + (k + 0.5) * step + 0.5;
+            t.moveTo(bx + 1, yy);
+            t.lineTo(bx + cell - 1, yy);
+          }
+        } else {
+          for (let k = 0; k < 3; k++) {
+            const xx = bx + (k + 0.5) * step + 0.5;
+            t.moveTo(xx, by + 1);
+            t.lineTo(xx, by + cell - 1);
+          }
+        }
+      }
+    }
+    t.stroke();
+  }
+
+  const pattern = targetCtx.createPattern(tile, 'repeat');
+  if (hatchPatternCache.size >= MAX_HATCH_CACHE) {
+    hatchPatternCache.clear();
+  }
+  hatchPatternCache.set(key, pattern);
+  return pattern;
 }
 
 export function renderEntity(
@@ -336,59 +549,50 @@ export function renderEntity(
       const top = Math.min(p1.y, p2.y);
       const w = Math.abs(p2.x - p1.x);
       const h = Math.abs(p2.y - p1.y);
+      if (w < 0.5 || h < 0.5) break;
+
+      const traceClipPath = () => {
+        ctx.beginPath();
+        if (entity.points && entity.points.length >= 3) {
+          const sp0 = worldToScreen(entity.points[0], vp);
+          ctx.moveTo(sp0.x, sp0.y);
+          for (let i = 1; i < entity.points.length; i++) {
+            const spi = worldToScreen(entity.points[i], vp);
+            ctx.lineTo(spi.x, spi.y);
+          }
+          ctx.closePath();
+        } else if (entity.shape === 'circle') {
+          ctx.ellipse(left + w / 2, top + h / 2, Math.max(1, w / 2), Math.max(1, h / 2), 0, 0, Math.PI * 2);
+        } else {
+          ctx.rect(left, top, w, h);
+        }
+      };
+
+      const rawStep = Math.max(3, entity.spacing * vp.zoom);
+      const alpha = isGhost ? 0.5 : 0.88;
+      const pattern = getHatchCanvasPattern(ctx, entity.pattern, rawStep, strokeColor, alpha);
 
       ctx.setLineDash([]);
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(left, top, w, h);
-      ctx.clip();
-
-      const stepPx = Math.max(4, entity.spacing * vp.zoom);
-      ctx.lineWidth = 0.85;
-      ctx.globalAlpha = isGhost ? 0.45 : 0.65;
-      ctx.beginPath();
-      if (entity.pattern === 'ansi31' || entity.pattern === 'cross') {
-        for (let d = -h; d < w + h; d += stepPx) {
-          ctx.moveTo(left + d, top + h);
-          ctx.lineTo(left + d + h, top);
+      if (pattern) {
+        traceClipPath();
+        if (typeof DOMMatrix !== 'undefined' && typeof pattern.setTransform === 'function') {
+          pattern.setTransform(new DOMMatrix().translate(left, top));
+          ctx.fillStyle = pattern;
+          ctx.fill();
+        } else {
+          ctx.save();
+          ctx.clip();
+          ctx.translate(left, top);
+          ctx.fillStyle = pattern;
+          ctx.fillRect(0, 0, w, h);
+          ctx.restore();
         }
       }
-      if (entity.pattern === 'cross') {
-        for (let d = -h; d < w + h; d += stepPx) {
-          ctx.moveTo(left + d, top);
-          ctx.lineTo(left + d + h, top + h);
-        }
-      }
-      if (entity.pattern === 'horizontal') {
-        for (let y = top + stepPx; y < top + h; y += stepPx) {
-          ctx.moveTo(left, y);
-          ctx.lineTo(left + w, y);
-        }
-      }
-      if (entity.pattern === 'vertical') {
-        for (let x = left + stepPx; x < left + w; x += stepPx) {
-          ctx.moveTo(x, top);
-          ctx.lineTo(x, top + h);
-        }
-      }
-      if (entity.pattern === 'dots') {
-        for (let y = top + stepPx / 2; y < top + h; y += stepPx) {
-          for (let x = left + stepPx / 2; x < left + w; x += stepPx) {
-            ctx.rect(x - 0.8, y - 0.8, 1.6, 1.6);
-          }
-        }
-        ctx.fill();
-      } else {
-        ctx.stroke();
-      }
-      ctx.restore();
 
       if (selected) {
-        ctx.strokeRect(left, top, w, h);
-      } else {
-        ctx.globalAlpha = 0.3;
-        ctx.lineWidth = 0.8;
-        ctx.strokeRect(left, top, w, h);
+        ctx.lineWidth = Math.max(2, strokeW);
+        traceClipPath();
+        ctx.stroke();
       }
       break;
     }
@@ -983,7 +1187,7 @@ export function renderPreview(
     }
   }
 
-  // Ghost entities rendered above; live Dynamic Input handles exact dimensions in AutoCAD 2020 style
+  // Ghost entities rendered above; live Dynamic Input handles exact dimensions
 
   // Selection box (Blue = Window / Left->Right, Green = Crossing / Right->Left)
   if (preview.selectionBox) {
@@ -1446,7 +1650,7 @@ export function renderPreview(
   }
   ctx.restore();
 
-  // Authentic AutoCAD 2020 Dynamic Input Boxes near cursor (shown when DYN is enabled or while actively typing a value)
+  // Dynamic Input Boxes near cursor (shown when DYN is enabled or while actively typing a value)
   const isActivelyTyping = Boolean(preview.dynamicLength || preview.dynamicAngle);
   if ((settings.dynamicInput || isActivelyTyping) && preview.tool !== 'select' && preview.tool !== 'pan') {
     ctx.save();

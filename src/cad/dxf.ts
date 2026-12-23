@@ -29,7 +29,7 @@ function aciToHex(aci: number): string {
 }
 
 /**
- * Exports a genuine ASCII AutoCAD DXF (R12 compatible) string that opens in AutoCAD, LibreCAD, QCAD, and Fusion.
+ * Exports a standard ASCII DXF (R12 compatible) string for interoperability with desktop CAD tools.
  */
 export function exportToDXF(doc: CadDocument): string {
   const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
@@ -276,17 +276,17 @@ export function importFromDXF(raw: string, fileName = 'Imported DXF'): CadDocume
 
   const layers: CadLayer[] = [];
   const layerByName = new Map<string, CadLayer>();
-  const ensureLayer = (name: string, aci = 7): CadLayer => {
+  const ensureLayer = (name: string, colorIndex = 7): CadLayer => {
     const clean = name || '0';
     const existing = layerByName.get(clean);
     if (existing) return existing;
     const layer: CadLayer = {
       id: createId('ly'),
       name: clean,
-      color: aciToHex(Math.abs(aci)),
+      color: aciToHex(Math.abs(colorIndex)),
       lineType: 'continuous',
       lineWeight: 0.25,
-      visible: aci >= 0,
+      visible: colorIndex >= 0,
       locked: false,
       printable: true,
     };
@@ -428,8 +428,8 @@ export function importFromDXF(raw: string, fileName = 'Imported DXF'): CadDocume
         i++;
       }
       const name = fields.find((x) => x.code === 2)?.value;
-      const aci = Number(fields.find((x) => x.code === 62)?.value ?? 7);
-      if (name) ensureLayer(name, Number.isFinite(aci) ? aci : 7);
+      const colorIndex = Number(fields.find((x) => x.code === 62)?.value ?? 7);
+      if (name) ensureLayer(name, Number.isFinite(colorIndex) ? colorIndex : 7);
       continue;
     }
 

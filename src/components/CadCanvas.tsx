@@ -1,12 +1,13 @@
 import React, {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from 'react';
-import { Copy, Move, Trash2, Type, X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { instantiateBlock } from '../cad/blocks';
 import {
   applyGripDrag,
@@ -21,9 +22,11 @@ import {
   doesEntityCrossBox,
   extendLineToBoundary,
   filletTwoLines,
+  findEnclosedHatchBoundary,
   formatNumber,
   getAdaptiveGridStep,
   getCombinedBBox,
+  getEntityBBox,
   getEntityGrips,
   hitTestEntity,
   isEntityInsideBox,
@@ -45,17 +48,20 @@ import {
   renderUcsIcon,
   renderGrid,
 } from '../cad/renderer';
-import type {
-  BlockId,
-  CadDocument,
-  CadEntity,
-  CommandOption,
-  DraftingSettings,
-  LineEntity,
-  Point2D,
-  PreviewState,
-  ToolId,
-  ViewportState,
+import {
+  CAD_COLORS,
+  HATCH_PATTERNS,
+  type BlockId,
+  type CadDocument,
+  type CadEntity,
+  type CommandOption,
+  type DraftingSettings,
+  type HatchPattern,
+  type LineEntity,
+  type Point2D,
+  type PreviewState,
+  type ToolId,
+  type ViewportState,
 } from '../cad/types';
 
 export interface CadCanvasHandle {
@@ -110,7 +116,8 @@ interface ContextMenuState {
   objectLabel?: string;
 }
 
-export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
+export const CadCanvas = memo(
+  forwardRef<CadCanvasHandle, CadCanvasProps>(
   (
     {
       doc,
@@ -174,7 +181,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
     // Track left-button drag-to-draw for Line / Rect / Circle so both click-move-click AND press-drag-release work!
     const dragDrawRef = useRef<{ tool: ToolId; startScreen: Point2D; startWorld: Point2D } | null>(null);
 
-    // Live AutoCAD Dynamic Input typing state (direct numeric Length & Angle entry)
+    // Live Dynamic Input typing state (direct numeric Length & Angle entry)
     const dynLengthRef = useRef<string>('');
     const dynAngleRef = useRef<string>('');
     const dynFieldRef = useRef<'length' | 'angle'>('length');
@@ -195,7 +202,6 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
     const [textOverlay, setTextOverlay] = useState<TextInputOverlay | null>(null);
     const textInputRef = useRef<HTMLInputElement>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-    const [selectionAnchor, setSelectionAnchor] = useState<Point2D | null>(null);
     const [isPanningUi, setIsPanningUi] = useState(false);
 
     // Ensure the floating Text editor always grabs focus cleanly after pointerdown
@@ -241,62 +247,107 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
     const drawFrame = useCallback(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return;
 
       const { w, h } = sizeRef.current;
-      const dpr = window.devicePixelRatio || 1;
-      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-        canvas.width = Math.floor(w * dpr);
-        canvas.height = Math.floor(h * dpr);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.floor(w * dpr);
+      const targetH = Math.floor(h * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const curVp = vpRef.current;
       const curDoc = docRef.current;
       const curSettings = settingsRef.current;
-      const selSet = new Set(selectedRef.current);
-      const layerMap = new Map(curDoc.layers.map((l) => [l.id, l]));
+      const selIds = selectedRef.current;
+      const selSet = selIds.length > 0 ? new Set(selIds) : null;
+      const layerMap = new Map<string, (typeof curDoc.layers)[number]>();
+      for (let i = 0; i < curDoc.layers.length; i++) {
+        const l = curDoc.layers[i];
+        layerMap.set(l.id, l);
+      }
 
       renderGrid(ctx, w, h, curVp, curSettings);
 
-      const visible = getVisibleEntities();
-      for (const e of visible) {
-        if (activeGripRef.current && activeGripRef.current.entityId === e.id) {
-          renderEntity(ctx, activeGripRef.current.previewEntity, layerMap.get(e.layerId), curVp, {
-            selected: true,
-            showLineWeight: curSettings.showLineWeight,
-            paperLight: curSettings.paperLight,
-            unitLabel: curDoc.unit,
-            dimStyle: curSettings.dimStyle,
-          });
+      const tl = screenToWorld({ x: 0, y: 0 }, curVp);
+      const br = screenToWorld({ x: w, y: h }, curVp);
+      const padWorld = 60 / curVp.zoom;
+      const viewMinX = Math.min(tl.x, br.x) - padWorld;
+      const viewMaxX = Math.max(tl.x, br.x) + padWorld;
+      const viewMinY = Math.min(tl.y, br.y) - padWorld;
+      const viewMaxY = Math.max(tl.y, br.y) + padWorld;
+      const drawGrips = Boolean(selSet && (toolRef.current === 'select' || activeGripRef.current) && selIds.length <= 20);
+      const selEntities: CadEntity[] = [];
+      const activeGrip = activeGripRef.current;
+
+      const entities = curDoc.entities;
+      // Pass 1: Draw hatches UNDERNEATH drawn boundary lines so lines always sit crisply on top
+      for (let i = 0; i < entities.length; i++) {
+        const e = entities[i];
+        if (e.type !== 'hatch') continue;
+        const layer = layerMap.get(e.layerId);
+        if (layer && !layer.visible) continue;
+        const target = activeGrip && activeGrip.entityId === e.id ? activeGrip.previewEntity : e;
+        const isSel = selSet ? selSet.has(e.id) : false;
+        const b = getEntityBBox(target);
+        if (b.maxX < viewMinX || b.minX > viewMaxX || b.maxY < viewMinY || b.minY > viewMaxY) {
           continue;
         }
-        renderEntity(ctx, e, layerMap.get(e.layerId), curVp, {
-          selected: selSet.has(e.id),
+        renderEntity(ctx, target, layer, curVp, {
+          selected: isSel,
           showLineWeight: curSettings.showLineWeight,
           paperLight: curSettings.paperLight,
           unitLabel: curDoc.unit,
           dimStyle: curSettings.dimStyle,
         });
+        if (drawGrips && isSel) {
+          selEntities.push(target);
+        }
+      }
+      // Pass 2: Draw all lines, shapes, dimensions, and text ON TOP
+      for (let i = 0; i < entities.length; i++) {
+        const e = entities[i];
+        if (e.type === 'hatch') continue;
+        const layer = layerMap.get(e.layerId);
+        if (layer && !layer.visible) continue;
+
+        const target = activeGrip && activeGrip.entityId === e.id ? activeGrip.previewEntity : e;
+        const isSel = selSet ? selSet.has(e.id) : false;
+
+        // Viewport culling: skip drawing entities completely outside visible screen
+        const b = getEntityBBox(target);
+        if (b.maxX < viewMinX || b.minX > viewMaxX || b.maxY < viewMinY || b.minY > viewMaxY) {
+          continue;
+        }
+
+        renderEntity(ctx, target, layer, curVp, {
+          selected: isSel,
+          showLineWeight: curSettings.showLineWeight,
+          paperLight: curSettings.paperLight,
+          unitLabel: curDoc.unit,
+          dimStyle: curSettings.dimStyle,
+        });
+        if (drawGrips && isSel) {
+          selEntities.push(target);
+        }
       }
 
-      // Grips on selected entities (when in select mode or dragging grip)
-      if ((toolRef.current === 'select' || activeGripRef.current) && selectedRef.current.length > 0 && selectedRef.current.length <= 20) {
-        const selEntities = visible
-          .filter((e) => selSet.has(e.id))
-          .map((e) => (activeGripRef.current?.entityId === e.id ? activeGripRef.current.previewEntity : e));
+      if (selEntities.length > 0) {
         renderGrips(
           ctx,
           selEntities,
           curVp,
-          activeGripRef.current ? { entityId: activeGripRef.current.entityId, gripId: activeGripRef.current.gripId } : null
+          activeGrip ? { entityId: activeGrip.entityId, gripId: activeGrip.gripId } : null
         );
       }
 
       renderPreview(ctx, previewRef.current, curVp, curDoc, curSettings, w, h);
       renderUcsIcon(ctx, h, curSettings.paperLight);
-    }, [getVisibleEntities]);
+    }, []);
 
     const scheduleRender = useCallback(() => {
       if (rafRef.current !== null) return;
@@ -359,8 +410,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           point: [{ text: 'POINT Specify a point:' }],
           text: [{ text: 'TEXT Specify start point of text:' }],
           hatch: [
-            { text: 'HATCH Specify first corner:' },
-            { text: 'HATCH Specify opposite corner:' },
+            { text: 'HATCH Click inside any closed drawn lines / shape to hatch:' },
           ],
           dim_linear:
             settingsRef.current.dimClickMode === '2point'
@@ -735,8 +785,32 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
 
     const refreshPreview = useCallback(
       (rawWorld: Point2D) => {
-        const smart = computeSmartWorldPoint(rawWorld);
         const tool = toolRef.current;
+
+        // Fast path: idle hover in select/pan mode needs NO snapping and NO full canvas redraw!
+        if (tool === 'pan' || (tool === 'select' && !selectionBoxStartRef.current)) {
+          cursorWorldRef.current = rawWorld;
+          onCursorMove(rawWorld, vpRef.current.zoom);
+          return;
+        }
+
+        // Fast path: while dragging a selection box, skip expensive OSNAP calculations
+        if (tool === 'select' && selectionBoxStartRef.current) {
+          cursorWorldRef.current = rawWorld;
+          previewRef.current = {
+            ...previewRef.current,
+            tool,
+            cursorWorld: rawWorld,
+            snap: null,
+            polarGuide: null,
+            selectionBox: { start: selectionBoxStartRef.current, end: rawWorld },
+          };
+          onCursorMove(rawWorld, vpRef.current.zoom);
+          scheduleRender();
+          return;
+        }
+
+        const smart = computeSmartWorldPoint(rawWorld);
         const pts = pointsRef.current;
         let finalCursor = smart.pt;
         if (
@@ -1045,7 +1119,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 `Line ${formatNumber(len, 2)} ${curDoc.unit}`
               );
               focusViewIfTiny((p1.x + finalPt.x) / 2, (p1.y + finalPt.y) / 2, len);
-              // Chain continuously like real AutoCAD 2020 LINE command
+              // Chain continuously for multi-segment LINE drawing
               pointsRef.current = [finalPt];
               cursorWorldRef.current = finalPt;
               clearDynamicInput();
@@ -1122,31 +1196,32 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
 
         if (tool === 'hatch') {
           if (!guardWritable()) return false;
-          if (pointsRef.current.length === 0) {
-            pointsRef.current = [pt];
-            updatePromptForTool('hatch', 1);
-          } else {
-            const p1 = pointsRef.current[0];
-            const hatch: CadEntity = {
-              id: createId('ht'),
-              layerId: activeLayerId,
-              type: 'hatch',
-              x: Math.min(p1.x, pt.x),
-              y: Math.min(p1.y, pt.y),
-              width: Math.abs(pt.x - p1.x),
-              height: Math.abs(pt.y - p1.y),
-              pattern: settingsRef.current.hatchPattern,
-              spacing: settingsRef.current.hatchSpacing,
-            };
-            if (hatch.width > 1e-4 && hatch.height > 1e-4) {
-              onCommitEntities([...curDoc.entities, hatch], 'Hatch created');
-            }
-            pointsRef.current = [];
-            updatePromptForTool('hatch', 0);
+          const selIdsNow = selectedRef.current;
+          const preferred =
+            selIdsNow.length > 0
+              ? getVisibleEntities().filter((ent) => selIdsNow.includes(ent.id))
+              : undefined;
+          const hatch = findEnclosedHatchBoundary(
+            pt,
+            getVisibleEntities(),
+            activeLayerId,
+            settingsRef.current.hatchPattern,
+            settingsRef.current.hatchSpacing,
+            preferred
+          );
+          if (hatch) {
+            const patLabel =
+              HATCH_PATTERNS.find((p) => p.id === settingsRef.current.hatchPattern)?.label ??
+              settingsRef.current.hatchPattern;
+            onCommitEntities([...curDoc.entities, hatch], `Hatch (${patLabel}) filled inside drawn boundary`);
+            scheduleRender();
+            return true;
           }
-          previewRef.current = { ...previewRef.current, points: [...pointsRef.current], stage: pointsRef.current.length };
+          onLog('error', 'No closed drawn boundary here — click strictly inside closed lines/shape to hatch.');
+          pointsRef.current = [];
+          previewRef.current = { ...previewRef.current, points: [], stage: 0 };
           scheduleRender();
-          return true;
+          return false;
         }
 
         if (tool === 'circle') {
@@ -1954,7 +2029,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
       },
     }));
 
-    // Track Spacebar for quick Pan + direct AutoCAD Length/Angle typing while drawing
+    // Track Spacebar for quick Pan + direct Length/Angle typing while drawing
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         const target = e.target as HTMLElement | null;
@@ -1974,7 +2049,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           return;
         }
 
-        // Direct AutoCAD 2020 Dynamic Input typing when actively drawing Line, Polyline, Rect, Circle, Rotate, or Scale
+        // Direct Dynamic Input typing when actively drawing Line, Polyline, Rect, Circle, Rotate, or Scale
         const tool = toolRef.current;
         if (
           (tool === 'line' ||
@@ -2057,7 +2132,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
         // Ignore capture failure on synthetic events
       }
 
-      // Right click: finish active mid-draw command, otherwise open AutoCAD 2020 Context Menu with Delete/Erase
+      // Right click: finish active mid-draw command, otherwise open Context Menu with Delete/Erase
       if (e.button === 2) {
         if (pointsRef.current.length > 0 || offsetTargetIdRef.current) {
           setContextMenu(null);
@@ -2112,15 +2187,28 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
 
       const rawWorld = screenToWorld(pos, vpRef.current);
 
-      // Check grip hit if in select mode
+      // Check grip hit if in select mode (fast zero-filter lookup)
       if (toolRef.current === 'select' && selectedRef.current.length > 0) {
-        const selSet = new Set(selectedRef.current);
+        const curDoc = docRef.current;
         const tolGrip = 9 / vpRef.current.zoom;
-        const unlocked = getUnlockedVisibleEntities();
-        for (const ent of unlocked) {
-          if (!selSet.has(ent.id)) continue;
+        const selIdsNow = selectedRef.current;
+        const entities = curDoc.entities;
+        const layers = curDoc.layers;
+        const isLayerWritable = (layerId: string) => {
+          for (let li = 0; li < layers.length; li++) {
+            const l = layers[li];
+            if (l.id === layerId) return l.visible && !l.locked;
+          }
+          return true;
+        };
+        const selSet = selIdsNow.length > 4 ? new Set(selIdsNow) : null;
+        for (let i = 0; i < entities.length; i++) {
+          const ent = entities[i];
+          if (selSet ? !selSet.has(ent.id) : !selIdsNow.includes(ent.id)) continue;
+          if (!isLayerWritable(ent.layerId)) continue;
           const grips = getEntityGrips(ent);
-          for (const g of grips) {
+          for (let gi = 0; gi < grips.length; gi++) {
+            const g = grips[gi];
             if (Math.hypot(rawWorld.x - g.point.x, rawWorld.y - g.point.y) <= tolGrip) {
               activeGripRef.current = {
                 entityId: ent.id,
@@ -2128,38 +2216,49 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 original: ent,
                 previewEntity: ent,
               };
-              scheduleRender();
+              drawFrame();
               return;
             }
           }
         }
       }
 
-      // Select mode: left-click selects directly under mouse (unsnapped!) and pops up Delete bar right next to click
+      // Select mode: left-click selects directly under mouse (unsnapped!) and paints selection INSTANTLY
       if (toolRef.current === 'select') {
         const tolWorld = 14 / vpRef.current.zoom;
-        const hit = hitTestEntity(rawWorld, getUnlockedVisibleEntities(), tolWorld);
+        const curDoc = docRef.current;
+        const layers = curDoc.layers;
+        let hasBlocked = false;
+        for (let li = 0; li < layers.length; li++) {
+          if (!layers[li].visible || layers[li].locked) {
+            hasBlocked = true;
+            break;
+          }
+        }
+        const candidates = hasBlocked ? getUnlockedVisibleEntities() : curDoc.entities;
+        const hit = hitTestEntity(rawWorld, candidates, tolWorld);
         if (hit) {
+          let nextIds: string[];
           if (e.shiftKey) {
             const set = new Set(selectedRef.current);
             if (set.has(hit.id)) set.delete(hit.id);
             else set.add(hit.id);
-            const nextIds = Array.from(set);
-            onSetSelectedIds(nextIds);
-            setSelectionAnchor(nextIds.length > 0 ? pos : null);
+            nextIds = Array.from(set);
           } else {
-            onSetSelectedIds([hit.id]);
-            setSelectionAnchor(pos);
+            nextIds = [hit.id];
           }
-          scheduleRender();
+          selectedRef.current = nextIds;
+          // Paint blue selection + grips synchronously BEFORE React re-renders
+          drawFrame();
+          onSetSelectedIds(nextIds);
           return;
         }
         selectionBoxStartRef.current = rawWorld;
-        if (!e.shiftKey) {
+        if (!e.shiftKey && selectedRef.current.length > 0) {
+          selectedRef.current = [];
+          drawFrame();
           onSetSelectedIds([]);
-          setSelectionAnchor(null);
         }
-        scheduleRender();
         return;
       }
 
@@ -2176,12 +2275,18 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
         }
       }
 
+      // For 1-click Hatch strictly inside any closed drawn boundary, always pass unsnapped rawWorld!
+      if (toolRef.current === 'hatch') {
+        handlePointAction(rawWorld, e.shiftKey);
+        return;
+      }
+
       const smart = computeSmartWorldPoint(rawWorld);
       const curTool = toolRef.current;
 
       // Remember start of drag so both click-move-click AND press-drag-release work seamlessly
       if (
-        (curTool === 'line' || curTool === 'rect' || curTool === 'circle' || curTool === 'hatch' || curTool === 'ellipse') &&
+        (curTool === 'line' || curTool === 'rect' || curTool === 'circle' || curTool === 'ellipse') &&
         pointsRef.current.length === 0
       ) {
         dragDrawRef.current = { tool: curTool, startScreen: pos, startWorld: smart.pt };
@@ -2300,10 +2405,15 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           const nextIds = e.shiftKey
             ? Array.from(new Set([...selectedRef.current, ...hits]))
             : hits;
-          onSetSelectedIds(nextIds);
-          setSelectionAnchor(nextIds.length > 0 ? getLocalPos(e) : null);
+          const prevLen = selectedRef.current.length;
+          selectedRef.current = nextIds;
+          drawFrame();
+          if (nextIds.length > 0 || prevLen > 0) {
+            onSetSelectedIds(nextIds);
+          }
+        } else {
+          drawFrame();
         }
-        scheduleRender();
       }
     };
 
@@ -2382,7 +2492,6 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
         if (hit.type === 'line') {
           const len = Math.hypot(hit.x2 - hit.x1, hit.y2 - hit.y1);
           onSetSelectedIds([hit.id]);
-          setSelectionAnchor(pos);
           onLog('info', `Selected line — Length: ${formatNumber(len, 2)} ${docRef.current.unit}`);
         }
       }
@@ -2450,6 +2559,9 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
         }
       }
       setTextOverlay(null);
+      if (toolRef.current === 'text' || toolRef.current === 'leader') {
+        onSelectTool('select');
+      }
     };
 
     const cursorClass = isPanningUi
@@ -2482,7 +2594,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           onDoubleClick={handleDoubleClick}
         />
 
-        {/* Authentic AutoCAD 2020 Viewport Controls (top-left) */}
+        {/* Viewport Controls (top-left) */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute top-2 left-2.5 z-10 flex items-center gap-0.5 text-[10.5px] font-medium select-none"
@@ -2525,11 +2637,11 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           </button>
         </div>
 
-        {/* Authentic AutoCAD 2020 ViewCube (top-right) */}
+        {/* Orientation Compass Widget (top-right) */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute top-3 right-4 z-10 flex flex-col items-center select-none"
-          title="ViewCube — Click TOP to Zoom Extents"
+          title="View Compass — Click TOP to Zoom Extents"
         >
           <div className="relative w-[68px] h-[68px] flex items-center justify-center">
             {/* Outer compass ring */}
@@ -2568,143 +2680,16 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
           </span>
         </div>
 
-        {/* Floating Left-Click Selection Popup (appears right where user clicks/selects an object) */}
-        {selectedIds.length > 0 && !contextMenu && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            style={
-              selectionAnchor
-                ? {
-                    left: Math.min(Math.max(10, selectionAnchor.x + 12), Math.max(10, sizeRef.current.w - 490)),
-                    top: Math.min(Math.max(40, selectionAnchor.y - 46), Math.max(40, sizeRef.current.h - 58)),
-                  }
-                : {
-                    left: '50%',
-                    bottom: '12px',
-                    transform: 'translateX(-50%)',
-                  }
-            }
-            className="absolute z-30 flex flex-wrap items-center gap-1.5 max-w-[92vw] px-2.5 py-1.5 rounded-[3px] bg-[#222831]/95 border border-[#4A90D9] shadow-2xl text-[11.5px] text-[#E6EAF0] select-none"
-          >
-            <span className="font-mono text-[11px] font-semibold text-[#60A5FA] pr-2 border-r border-[#3B4656] whitespace-nowrap">
-              {selectedIds.length} selected
-            </span>
-            <div className="flex items-center gap-1 pr-1.5 border-r border-[#3B4656]" title="Change line / object color">
-              {['#FFFFFF', '#FF4D4D', '#FACC15', '#4ADE80', '#22D3EE', '#60A5FA', '#E879F9'].map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => {
-                    const idSet = new Set(selectedRef.current);
-                    const nextEntities = docRef.current.entities.map((ent) =>
-                      idSet.has(ent.id) ? { ...ent, color: hex } : ent
-                    );
-                    onCommitEntities(nextEntities, `Color set to ${hex.toUpperCase()}`);
-                  }}
-                  style={{ backgroundColor: hex }}
-                  title={`Color ${hex}`}
-                  className="w-4 h-4 rounded-[2px] border border-[#64748B] hover:border-white hover:scale-110 cursor-pointer"
-                />
-              ))}
-              <input
-                type="color"
-                defaultValue="#38BDF8"
-                onChange={(e) => {
-                  const hex = e.target.value;
-                  const idSet = new Set(selectedRef.current);
-                  const nextEntities = docRef.current.entities.map((ent) =>
-                    idSet.has(ent.id) ? { ...ent, color: hex } : ent
-                  );
-                  onCommitEntities(nextEntities, `Color set to ${hex.toUpperCase()}`);
-                }}
-                title="Custom color"
-                className="w-4 h-4 p-0 border border-[#64748B] rounded-[2px] bg-transparent cursor-pointer"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const first = docRef.current.entities.find((ent) => ent.id === selectedRef.current[0]);
-                let targetWorld = selectionAnchor
-                  ? screenToWorld(selectionAnchor, vpRef.current)
-                  : { x: 0, y: 0 };
-                if (first?.type === 'line') {
-                  targetWorld = { x: (first.x1 + first.x2) / 2, y: (first.y1 + first.y2) / 2 };
-                } else if (first?.type === 'rect') {
-                  targetWorld = { x: first.x + first.width / 2, y: first.y + first.height / 2 };
-                } else if (first?.type === 'circle' || first?.type === 'arc' || first?.type === 'polygon' || first?.type === 'ellipse') {
-                  targetWorld = { x: first.cx, y: first.cy };
-                }
-                const sp = worldToScreen(targetWorld, vpRef.current);
-                const smartHeight = Math.max(1, Math.round((18 / vpRef.current.zoom) * 10) / 10);
-                setTextOverlay({
-                  screen: sp,
-                  world: targetWorld,
-                  value: '',
-                  height: smartHeight,
-                  color: first?.color,
-                  mode: 'text',
-                });
-              }}
-              className="flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] text-white font-medium cursor-pointer whitespace-nowrap"
-              title="Write text label here (T)"
-            >
-              <Type className="w-3.5 h-3.5" />
-              <span>Text</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const idSet = new Set(selectedRef.current);
-                const nextEntities = docRef.current.entities.filter((ent) => !idSet.has(ent.id));
-                onCommitEntities(nextEntities, `Erased ${idSet.size} object(s).`);
-                onSetSelectedIds([]);
-              }}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-semibold cursor-pointer whitespace-nowrap"
-              title="Delete / Erase selected objects (Del)"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectTool('move')}
-              className="flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#2D3644] hover:bg-[#3B4759] text-[#E2E8F0] cursor-pointer whitespace-nowrap"
-              title="Move selected (M)"
-            >
-              <Move className="w-3.5 h-3.5" />
-              <span>Move</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectTool('copy')}
-              className="flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#2D3644] hover:bg-[#3B4759] text-[#E2E8F0] cursor-pointer whitespace-nowrap"
-              title="Copy selected (CO)"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>Copy</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSetSelectedIds([])}
-              className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#3B4759] cursor-pointer"
-              title="Clear selection (Esc)"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Authentic AutoCAD 2020 Right-Click Context Menu */}
+        {/* Right-Click Context Menu */}
         {contextMenu && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
             style={{
-              left: Math.min(Math.max(6, contextMenu.screen.x), Math.max(6, sizeRef.current.w - 208)),
-              top: Math.min(Math.max(6, contextMenu.screen.y), Math.max(6, sizeRef.current.h - 290)),
+              left: Math.min(Math.max(6, contextMenu.screen.x), Math.max(6, sizeRef.current.w - 236)),
+              top: Math.min(Math.max(6, contextMenu.screen.y), Math.max(6, sizeRef.current.h - 360)),
             }}
-            className="absolute z-40 w-[198px] bg-[#2D3540] border border-[#5A677A] shadow-2xl py-1 text-[11.5px] text-[#E6EAF0] select-none rounded-[2px]"
+            className="absolute z-40 w-[228px] bg-[#2D3540] border border-[#5A677A] shadow-2xl py-1 text-[11.5px] text-[#E6EAF0] select-none rounded-[2px]"
           >
             {contextMenu.targetIds.length > 0 && (
               <>
@@ -2716,15 +2701,56 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                   onClick={() => {
                     const idSet = new Set(contextMenu.targetIds);
                     const nextEntities = docRef.current.entities.filter((ent) => !idSet.has(ent.id));
-                    onCommitEntities(nextEntities, `Erased ${idSet.size} object(s).`);
+                    onCommitEntities(nextEntities, `Deleted ${idSet.size} object(s).`);
                     onSetSelectedIds([]);
                     setContextMenu(null);
                   }}
-                  className="w-full px-2.5 py-1.5 flex items-center justify-between hover:bg-[#DC2626] hover:text-white text-[#FCA5A5] font-medium cursor-pointer"
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between bg-[#DC2626]/20 hover:bg-[#DC2626] hover:text-white text-[#FCA5A5] font-semibold cursor-pointer"
                 >
-                  <span>Erase / Delete</span>
+                  <span className="flex items-center gap-1.5">
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </span>
                   <span className="font-mono text-[10px] opacity-80">Del</span>
                 </button>
+                <div className="px-2.5 py-1.5 border-y border-[#3F4A5B]">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[10px] text-[#94A3B8]">Color (20)</span>
+                    <input
+                      type="color"
+                      defaultValue="#38BDF8"
+                      onChange={(e) => {
+                        const hex = e.target.value;
+                        const idSet = new Set(contextMenu.targetIds);
+                        const nextEntities = docRef.current.entities.map((ent) =>
+                          idSet.has(ent.id) ? { ...ent, color: hex } : ent
+                        );
+                        onCommitEntities(nextEntities, `Color set to ${hex.toUpperCase()}`);
+                      }}
+                      title="Custom color"
+                      className="w-4 h-4 p-0 border border-[#64748B] rounded-[2px] bg-transparent cursor-pointer"
+                    />
+                  </div>
+                  <div className="grid grid-cols-10 gap-1">
+                    {CAD_COLORS.map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        onClick={() => {
+                          const idSet = new Set(contextMenu.targetIds);
+                          const nextEntities = docRef.current.entities.map((ent) =>
+                            idSet.has(ent.id) ? { ...ent, color: c.hex } : ent
+                          );
+                          onCommitEntities(nextEntities, `Color set to ${c.name} (${c.hex})`);
+                          setContextMenu(null);
+                        }}
+                        style={{ backgroundColor: c.hex }}
+                        title={`${c.name} (${c.hex})`}
+                        className="w-[17px] h-[17px] rounded-[2px] border border-[#64748B] hover:border-white hover:scale-110 cursor-pointer"
+                      />
+                    ))}
+                  </div>
+                </div>
                 <div className="my-1 border-t border-[#3F4A5B]" />
                 <button
                   type="button"
@@ -2837,7 +2863,6 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
               type="button"
               onClick={() => {
                 onSetSelectedIds(docRef.current.entities.map((ent) => ent.id));
-                setSelectionAnchor(null);
                 setContextMenu(null);
               }}
               className="w-full px-2.5 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
@@ -2852,7 +2877,6 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 const count = docRef.current.entities.length;
                 onCommitEntities([], `Cleared screen (${count} object(s) deleted).`);
                 onSetSelectedIds([]);
-                setSelectionAnchor(null);
                 setContextMenu(null);
               }}
               className="w-full px-2.5 py-1.5 flex items-center justify-between hover:bg-[#DC2626] text-[#FCA5A5] hover:text-white disabled:opacity-40 disabled:pointer-events-none text-left cursor-pointer"
@@ -2904,6 +2928,9 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   setTextOverlay(null);
+                  if (toolRef.current === 'text' || toolRef.current === 'leader') {
+                    onSelectTool('select');
+                  }
                 }
               }}
               className="bg-[#0F1318] border border-[#334155] focus:border-[#38BDF8] text-[12.5px] font-mono text-white px-2 py-1 rounded-[2px] focus:outline-none w-48 select-text"
@@ -2922,26 +2949,29 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
                 className="w-12 bg-[#0F1318] border border-[#334155] rounded-[2px] px-1 py-1 text-[11px] font-mono text-white focus:outline-none"
               />
             </label>
-            <div className="flex items-center gap-1" title="Text color">
-              {['#FFFFFF', '#FACC15', '#4ADE80', '#38BDF8'].map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => setTextOverlay({ ...textOverlay, color: hex })}
-                  style={{ backgroundColor: hex }}
-                  className={`w-4 h-4 rounded-[2px] border cursor-pointer ${
-                    textOverlay.color?.toLowerCase() === hex.toLowerCase()
-                      ? 'border-white ring-1 ring-[#38BDF8]'
-                      : 'border-[#475569] hover:border-white'
-                  }`}
-                />
-              ))}
+            <div className="flex items-center gap-1" title="Text color (20 colors)">
+              <div className="grid grid-cols-10 gap-0.5">
+                {CAD_COLORS.map((c) => (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    onClick={() => setTextOverlay({ ...textOverlay, color: c.hex })}
+                    style={{ backgroundColor: c.hex }}
+                    title={`${c.name} (${c.hex})`}
+                    className={`w-3.5 h-3.5 rounded-[2px] border cursor-pointer ${
+                      textOverlay.color?.toLowerCase() === c.hex.toLowerCase()
+                        ? 'border-white ring-1 ring-[#38BDF8]'
+                        : 'border-[#475569] hover:border-white'
+                    }`}
+                  />
+                ))}
+              </div>
               <input
                 type="color"
                 value={textOverlay.color ?? '#FFFFFF'}
                 onChange={(e) => setTextOverlay({ ...textOverlay, color: e.target.value })}
                 title="Custom text color"
-                className="w-4 h-4 p-0 border border-[#475569] rounded-[2px] bg-transparent cursor-pointer"
+                className="w-5 h-7 p-0 border border-[#475569] rounded-[2px] bg-transparent cursor-pointer shrink-0"
               />
             </div>
             <button
@@ -2953,7 +2983,12 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
             </button>
             <button
               type="button"
-              onClick={() => setTextOverlay(null)}
+              onClick={() => {
+                setTextOverlay(null);
+                if (toolRef.current === 'text' || toolRef.current === 'leader') {
+                  onSelectTool('select');
+                }
+              }}
               title="Cancel (Esc)"
               className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
             >
@@ -2964,6 +2999,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(
       </div>
     );
   }
+  )
 );
 
 CadCanvas.displayName = 'CadCanvas';

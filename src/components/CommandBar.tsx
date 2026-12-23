@@ -1,7 +1,11 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Wrench } from 'lucide-react';
 import { formatNumber } from '../cad/geometry';
 import type { CommandLogEntry, CommandOption, DraftingSettings, DrawingUnit, Point2D } from '../cad/types';
+
+export interface CommandBarHandle {
+  updateCoords: (pt: Point2D, zoom: number) => void;
+}
 
 interface CommandBarProps {
   prompt: string;
@@ -9,8 +13,6 @@ interface CommandBarProps {
   onTriggerOption: (key: string) => void;
   history: CommandLogEntry[];
   onSubmitCommand: (raw: string) => void;
-  cursorWorld: Point2D;
-  zoom: number;
   unit: DrawingUnit;
   onChangeUnit: (u: DrawingUnit) => void;
   settings: DraftingSettings;
@@ -18,23 +20,46 @@ interface CommandBarProps {
   selectedCount: number;
 }
 
-export const CommandBar: React.FC<CommandBarProps> = ({
-  prompt,
-  options,
-  onTriggerOption,
-  history,
-  onSubmitCommand,
-  cursorWorld,
-  zoom,
-  unit,
-  onChangeUnit,
-  settings,
-  onUpdateSettings,
-  selectedCount,
-}) => {
-  const [input, setInput] = useState('');
-  const [expanded, setExpanded] = useState(false);
-  const logRef = useRef<HTMLDivElement>(null);
+export const CommandBar = memo(
+  forwardRef<CommandBarHandle, CommandBarProps>(
+    (
+      {
+        prompt,
+        options,
+        onTriggerOption,
+        history,
+        onSubmitCommand,
+        unit,
+        onChangeUnit,
+        settings,
+        onUpdateSettings,
+        selectedCount,
+      },
+      ref
+    ) => {
+      const [input, setInput] = useState('');
+      const [expanded, setExpanded] = useState(false);
+      const logRef = useRef<HTMLDivElement>(null);
+      const coordRef = useRef<HTMLSpanElement>(null);
+      const zoomRef = useRef<HTMLSpanElement>(null);
+      const lastZoomRef = useRef<number>(-1);
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          updateCoords: (pt: Point2D, zoom: number) => {
+            if (coordRef.current) {
+              coordRef.current.textContent = `${formatNumber(pt.x, 2)}, ${formatNumber(pt.y, 2)}, 0.00`;
+            }
+            const pct = Math.round(zoom * 100);
+            if (zoomRef.current && pct !== lastZoomRef.current) {
+              lastZoomRef.current = pct;
+              zoomRef.current.textContent = `${pct}%`;
+            }
+          },
+        }),
+        []
+      );
 
   useEffect(() => {
     if (logRef.current) {
@@ -95,7 +120,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
         </div>
       )}
 
-      {/* Authentic AutoCAD 2020 Command Line Row */}
+      {/* Command Line Row */}
       <form
         onSubmit={handleSubmit}
         className="h-[30px] px-2 bg-[#E9EDF2] border-t border-b border-[#8C96A5] flex items-center gap-1.5 text-[#1E293B]"
@@ -107,7 +132,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
           {prompt}
         </span>
 
-        {/* Clickable AutoCAD 2020 bracket options like [Undo] [Close] [Dimensions] [Diameter] */}
+        {/* Clickable command bracket options like [Undo] [Close] [Dimensions] [Diameter] */}
         {options.length > 0 && (
           <div className="flex items-center gap-1 shrink-0 font-mono text-[11px]">
             <span className="text-[#475569]">[</span>
@@ -147,7 +172,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
         </button>
       </form>
 
-      {/* Bottom AutoCAD 2020 Model / Layout Tabs + Status Bar */}
+      {/* Bottom Model / Layout Tabs + Status Bar */}
       <div className="h-[26px] bg-[#2C333E] border-t border-[#1C222B] px-2 flex items-center justify-between gap-2 overflow-x-auto cad-scroll">
         {/* Left: Model / Layout1 Tabs + Live Coordinates */}
         <div className="flex items-center gap-3 shrink-0">
@@ -177,11 +202,9 @@ export const CommandBar: React.FC<CommandBarProps> = ({
           </div>
 
           <div className="flex items-center gap-2 font-mono text-[10.5px] tabular-nums text-[#CBD5E1] whitespace-nowrap">
-            <span>
-              {formatNumber(cursorWorld.x, 2)}, {formatNumber(cursorWorld.y, 2)}, 0.00
-            </span>
+            <span ref={coordRef}>0.00, 0.00, 0.00</span>
             <span className="text-[#566275]">|</span>
-            <span className="text-[#94A3B8]">{Math.round(zoom * 100)}%</span>
+            <span ref={zoomRef} className="text-[#94A3B8]">100%</span>
             {selectedCount > 0 && (
               <>
                 <span className="text-[#566275]">|</span>
@@ -191,7 +214,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
           </div>
         </div>
 
-        {/* Right: Authentic AutoCAD 2020 Status Bar Toggles */}
+        {/* Right: Status Bar Toggles */}
         <div className="flex items-center gap-0.5 shrink-0">
           <select
             value={unit}
@@ -264,4 +287,8 @@ export const CommandBar: React.FC<CommandBarProps> = ({
       </div>
     </footer>
   );
-};
+    }
+  )
+);
+
+CommandBar.displayName = 'CommandBar';

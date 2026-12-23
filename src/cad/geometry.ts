@@ -5,6 +5,7 @@ import type {
   CircleEntity,
   DraftingSettings,
   GripHandle,
+  HatchPattern,
   LineEntity,
   Point2D,
   PolarGuide,
@@ -661,6 +662,466 @@ export function doesEntityCrossBox(entity: CadEntity, box: BoundingBox): boolean
   return true;
 }
 
+export function isPointInPolygon(pt: Point2D, poly: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y;
+    const xj = poly[j].x, yj = poly[j].y;
+    const intersect = yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + EPS) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function isHatchableEntity(entity: CadEntity): boolean {
+  return (
+    entity.type === 'rect' ||
+    entity.type === 'circle' ||
+    entity.type === 'polygon' ||
+    entity.type === 'ellipse' ||
+    (entity.type === 'polyline' && entity.points.length >= 3)
+  );
+}
+
+export function createHatchForEntity(
+  entity: CadEntity,
+  layerId: string,
+  pattern: HatchPattern,
+  spacing: number
+): CadEntity | null {
+  if (entity.type === 'rect') {
+    const x = Math.min(entity.x, entity.x + entity.width);
+    const y = Math.min(entity.y, entity.y + entity.height);
+    const width = Math.abs(entity.width);
+    const height = Math.abs(entity.height);
+    if (width < 1e-4 || height < 1e-4) return null;
+    return {
+      id: createId('ht'),
+      layerId,
+      type: 'hatch',
+      x,
+      y,
+      width,
+      height,
+      pattern,
+      spacing,
+      shape: 'rect',
+    };
+  }
+  if (entity.type === 'circle') {
+    if (entity.r < 1e-4) return null;
+    return {
+      id: createId('ht'),
+      layerId,
+      type: 'hatch',
+      x: entity.cx - entity.r,
+      y: entity.cy - entity.r,
+      width: entity.r * 2,
+      height: entity.r * 2,
+      pattern,
+      spacing,
+      shape: 'circle',
+    };
+  }
+  if (entity.type === 'ellipse') {
+    if (entity.rx < 1e-4 || entity.ry < 1e-4) return null;
+    return {
+      id: createId('ht'),
+      layerId,
+      type: 'hatch',
+      x: entity.cx - entity.rx,
+      y: entity.cy - entity.ry,
+      width: entity.rx * 2,
+      height: entity.ry * 2,
+      pattern,
+      spacing,
+      shape: 'circle',
+    };
+  }
+  if (entity.type === 'polygon') {
+    const pts = getPolygonVertices(entity);
+    if (pts.length < 3) return null;
+    const minX = Math.min(...pts.map((p) => p.x));
+    const maxX = Math.max(...pts.map((p) => p.x));
+    const minY = Math.min(...pts.map((p) => p.y));
+    const maxY = Math.max(...pts.map((p) => p.y));
+    return {
+      id: createId('ht'),
+      layerId,
+      type: 'hatch',
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+      pattern,
+      spacing,
+      shape: 'polygon',
+      points: pts,
+    };
+  }
+  if (entity.type === 'polyline' && entity.points.length >= 3) {
+    const pts = entity.points;
+    const minX = Math.min(...pts.map((p) => p.x));
+    const maxX = Math.max(...pts.map((p) => p.x));
+    const minY = Math.min(...pts.map((p) => p.y));
+    const maxY = Math.max(...pts.map((p) => p.y));
+    return {
+      id: createId('ht'),
+      layerId,
+      type: 'hatch',
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+      pattern,
+      spacing,
+      shape: 'polygon',
+      points: pts.map((p) => ({ ...p })),
+    };
+  }
+  return null;
+}
+
+export function findHatchableEntityAtPoint(
+  pt: Point2D,
+  entities: CadEntity[],
+  _tolWorld: number
+): CadEntity | null {
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const e = entities[i];
+    if (e.type === 'rect') {
+      const minX = Math.min(e.x, e.x + e.width);
+      const maxX = Math.max(e.x, e.x + e.width);
+      const minY = Math.min(e.y, e.y + e.height);
+      const maxY = Math.max(e.y, e.y + e.height);
+      if (pt.x > minX && pt.x < maxX && pt.y > minY && pt.y < maxY) return e;
+    } else if (e.type === 'circle') {
+      if (Math.hypot(pt.x - e.cx, pt.y - e.cy) < e.r) return e;
+    } else if (e.type === 'ellipse') {
+      const nx = (pt.x - e.cx) / Math.max(e.rx, EPS);
+      const ny = (pt.y - e.cy) / Math.max(e.ry, EPS);
+      if (nx * nx + ny * ny < 1.0) return e;
+    } else if (e.type === 'polygon') {
+      if (isPointInPolygon(pt, getPolygonVertices(e))) return e;
+    } else if (e.type === 'polyline' && e.points.length >= 3) {
+      if (isPointInPolygon(pt, e.points)) return e;
+    }
+  }
+  return null;
+}
+
+function signedPolygonArea(poly: Point2D[]): number {
+  let sum = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum * 0.5;
+}
+
+function buildPlanarFaceAtPoint(
+  pt: Point2D,
+  entities: CadEntity[]
+): { points: Point2D[]; area: number } | null {
+  const segs: Segment2D[] = [];
+  for (let i = 0; i < entities.length; i++) {
+    const e = entities[i];
+    if (e.type === 'line') {
+      if (dist({ x: e.x1, y: e.y1 }, { x: e.x2, y: e.y2 }) > EPS) {
+        segs.push({ a: { x: e.x1, y: e.y1 }, b: { x: e.x2, y: e.y2 } });
+      }
+    } else if (e.type === 'rect') {
+      const x0 = Math.min(e.x, e.x + e.width);
+      const x1 = Math.max(e.x, e.x + e.width);
+      const y0 = Math.min(e.y, e.y + e.height);
+      const y1 = Math.max(e.y, e.y + e.height);
+      if (x1 - x0 > EPS && y1 - y0 > EPS) {
+        segs.push({ a: { x: x0, y: y0 }, b: { x: x1, y: y0 } });
+        segs.push({ a: { x: x1, y: y0 }, b: { x: x1, y: y1 } });
+        segs.push({ a: { x: x1, y: y1 }, b: { x: x0, y: y1 } });
+        segs.push({ a: { x: x0, y: y1 }, b: { x: x0, y: y0 } });
+      }
+    } else if (e.type === 'polygon') {
+      const verts = getPolygonVertices(e);
+      for (let j = 0; j < verts.length; j++) {
+        const a = verts[j];
+        const b = verts[(j + 1) % verts.length];
+        if (dist(a, b) > EPS) segs.push({ a, b });
+      }
+    } else if (e.type === 'polyline' && e.points.length >= 2) {
+      for (let j = 0; j < e.points.length - 1; j++) {
+        const a = e.points[j];
+        const b = e.points[j + 1];
+        if (dist(a, b) > EPS) segs.push({ a, b });
+      }
+      if (e.closed && e.points.length >= 3) {
+        const a = e.points[e.points.length - 1];
+        const b = e.points[0];
+        if (dist(a, b) > EPS) segs.push({ a, b });
+      }
+    } else if (e.type === 'arc' && e.r > EPS) {
+      let sweep = e.endAngle - e.startAngle;
+      while (sweep < 0) sweep += Math.PI * 2;
+      if (sweep < EPS) continue;
+      const steps = Math.max(6, Math.min(20, Math.ceil((sweep / (Math.PI * 2)) * 24)));
+      let prev = { x: e.cx + Math.cos(e.startAngle) * e.r, y: e.cy + Math.sin(e.startAngle) * e.r };
+      for (let s = 1; s <= steps; s++) {
+        const ang = e.startAngle + (sweep * s) / steps;
+        const next = { x: e.cx + Math.cos(ang) * e.r, y: e.cy + Math.sin(ang) * e.r };
+        if (dist(prev, next) > EPS) segs.push({ a: prev, b: next });
+        prev = next;
+      }
+    }
+  }
+
+  if (segs.length < 3 || segs.length > 420) return null;
+
+  // Compute drawing-scale tolerance so near-touching lines close cleanly
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s.a.x < minX) minX = s.a.x;
+    if (s.b.x < minX) minX = s.b.x;
+    if (s.a.x > maxX) maxX = s.a.x;
+    if (s.b.x > maxX) maxX = s.b.x;
+    if (s.a.y < minY) minY = s.a.y;
+    if (s.b.y < minY) minY = s.b.y;
+    if (s.a.y > maxY) maxY = s.a.y;
+    if (s.b.y > maxY) maxY = s.b.y;
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1);
+  if (pt.x <= minX || pt.x >= maxX || pt.y <= minY || pt.y >= maxY) return null;
+  const mergeTol = Math.max(1e-3, Math.min(0.6, span * 0.002));
+
+  // Precompute segment bboxes and collect split parameters t in [0, 1]
+  const splitTs: number[][] = segs.map(() => [0, 1]);
+  const sBoxes = segs.map((s) => ({
+    minX: Math.min(s.a.x, s.b.x) - mergeTol,
+    maxX: Math.max(s.a.x, s.b.x) + mergeTol,
+    minY: Math.min(s.a.y, s.b.y) - mergeTol,
+    maxY: Math.max(s.a.y, s.b.y) + mergeTol,
+  }));
+
+  for (let i = 0; i < segs.length; i++) {
+    const si = segs[i];
+    const bi = sBoxes[i];
+    for (let j = i + 1; j < segs.length; j++) {
+      const bj = sBoxes[j];
+      if (bi.maxX < bj.minX || bi.minX > bj.maxX || bi.maxY < bj.minY || bi.minY > bj.maxY) {
+        continue;
+      }
+      const sj = segs[j];
+      const hit = lineLineIntersection(si.a, si.b, sj.a, sj.b, true);
+      if (hit) {
+        const ti = closestPointOnSegment(hit, si.a, si.b).t;
+        const tj = closestPointOnSegment(hit, sj.a, sj.b).t;
+        if (ti > 1e-4 && ti < 1 - 1e-4) splitTs[i].push(ti);
+        if (tj > 1e-4 && tj < 1 - 1e-4) splitTs[j].push(tj);
+      } else {
+        // Handle T-junctions where an endpoint nearly touches the interior of another segment
+        const p1 = closestPointOnSegment(si.a, sj.a, sj.b);
+        if (p1.d <= mergeTol && p1.t > 1e-4 && p1.t < 1 - 1e-4) splitTs[j].push(p1.t);
+        const p2 = closestPointOnSegment(si.b, sj.a, sj.b);
+        if (p2.d <= mergeTol && p2.t > 1e-4 && p2.t < 1 - 1e-4) splitTs[j].push(p2.t);
+        const p3 = closestPointOnSegment(sj.a, si.a, si.b);
+        if (p3.d <= mergeTol && p3.t > 1e-4 && p3.t < 1 - 1e-4) splitTs[i].push(p3.t);
+        const p4 = closestPointOnSegment(sj.b, si.a, si.b);
+        if (p4.d <= mergeTol && p4.t > 1e-4 && p4.t < 1 - 1e-4) splitTs[i].push(p4.t);
+      }
+    }
+  }
+
+  // Merge vertices into unique node IDs
+  const nodes: Point2D[] = [];
+  const getNode = (p: Point2D): number => {
+    for (let i = 0; i < nodes.length; i++) {
+      if (Math.hypot(nodes[i].x - p.x, nodes[i].y - p.y) <= mergeTol) return i;
+    }
+    nodes.push({ x: p.x, y: p.y });
+    return nodes.length - 1;
+  };
+
+  // Emit deduplicated undirected edges
+  const edgeKeys = new Set<string>();
+  const adjSets: Array<Set<number>> = [];
+  const addEdge = (u: number, v: number) => {
+    if (u === v) return;
+    const a = Math.min(u, v);
+    const b = Math.max(u, v);
+    const k = `${a}:${b}`;
+    if (edgeKeys.has(k)) return;
+    edgeKeys.add(k);
+    while (adjSets.length <= b) adjSets.push(new Set());
+    adjSets[u].add(v);
+    adjSets[v].add(u);
+  };
+
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const ts = splitTs[i].sort((x, y) => x - y);
+    let prevNode = getNode(s.a);
+    for (let k = 1; k < ts.length; k++) {
+      if (ts[k] - ts[k - 1] < 1e-5) continue;
+      const t = ts[k];
+      const nextPt = { x: s.a.x + (s.b.x - s.a.x) * t, y: s.a.y + (s.b.y - s.a.y) * t };
+      const nextNode = getNode(nextPt);
+      addEdge(prevNode, nextNode);
+      prevNode = nextNode;
+    }
+  }
+
+  // Iteratively prune dead-end dangling spurs (degree <= 1)
+  const nNodes = nodes.length;
+  while (adjSets.length < nNodes) adjSets.push(new Set());
+  const queue: number[] = [];
+  for (let i = 0; i < nNodes; i++) {
+    if (adjSets[i].size <= 1) queue.push(i);
+  }
+  while (queue.length > 0) {
+    const u = queue.pop()!;
+    if (adjSets[u].size === 0) continue;
+    for (const v of adjSets[u]) {
+      adjSets[v].delete(u);
+      if (adjSets[v].size === 1) queue.push(v);
+    }
+    adjSets[u].clear();
+  }
+
+  // Sort outgoing adjacency lists CCW by angle
+  const adj: number[][] = Array.from({ length: nNodes }, (_, u) => {
+    const list = Array.from(adjSets[u]);
+    list.sort(
+      (a, b) =>
+        Math.atan2(nodes[a].y - nodes[u].y, nodes[a].x - nodes[u].x) -
+        Math.atan2(nodes[b].y - nodes[u].y, nodes[b].x - nodes[u].x)
+    );
+    return list;
+  });
+
+  // Walk every directed half-edge to extract minimal interior CCW faces
+  const visited = new Set<string>();
+  let bestPoly: Point2D[] | null = null;
+  let bestArea = Infinity;
+
+  for (let u0 = 0; u0 < nNodes; u0++) {
+    for (let ai = 0; ai < adj[u0].length; ai++) {
+      const v0 = adj[u0][ai];
+      const startKey = `${u0}>${v0}`;
+      if (visited.has(startKey)) continue;
+
+      const cycle: Point2D[] = [];
+      let u = u0;
+      let v = v0;
+      let closed = false;
+      for (let step = 0; step < 512; step++) {
+        const hk = `${u}>${v}`;
+        if (visited.has(hk)) {
+          closed = hk === startKey;
+          break;
+        }
+        visited.add(hk);
+        cycle.push(nodes[u]);
+        const nbrs = adj[v];
+        if (nbrs.length < 2) break;
+        const backIdx = nbrs.indexOf(u);
+        if (backIdx === -1) break;
+        // Sharpest LEFT turn keeps the minimal finite face on the LEFT (CCW positive area)
+        const nextIdx = (backIdx - 1 + nbrs.length) % nbrs.length;
+        u = v;
+        v = nbrs[nextIdx];
+      }
+
+      if (!closed || cycle.length < 3) continue;
+      const area = signedPolygonArea(cycle);
+      if (area <= mergeTol * mergeTol) continue;
+      if (area >= bestArea) continue;
+      if (isPointInPolygon(pt, cycle)) {
+        bestArea = area;
+        bestPoly = cycle;
+      }
+    }
+  }
+
+  return bestPoly ? { points: bestPoly, area: bestArea } : null;
+}
+
+/**
+ * Finds the tightest closed drawn boundary strictly containing `pt`.
+ * Supports individual line loops, split rooms/rectangles, polylines, polygons, arcs, circles, and ellipses.
+ * If `preferredEntities` (currently selected entities) form a valid closed boundary around `pt`, prefers that.
+ */
+export function findEnclosedHatchBoundary(
+  pt: Point2D,
+  entities: CadEntity[],
+  layerId: string,
+  pattern: HatchPattern,
+  spacing: number,
+  preferredEntities?: CadEntity[]
+): CadEntity | null {
+  const findIn = (pool: CadEntity[]): CadEntity | null => {
+    let bestEntity: CadEntity | null = null;
+    let bestArea = Infinity;
+
+    // 1. Check exact curved closed shapes (circle & ellipse) strictly containing pt
+    for (let i = 0; i < pool.length; i++) {
+      const e = pool[i];
+      if (e.type === 'circle' && e.r > EPS) {
+        if (Math.hypot(pt.x - e.cx, pt.y - e.cy) < e.r) {
+          const area = Math.PI * e.r * e.r;
+          if (area < bestArea) {
+            bestArea = area;
+            bestEntity = createHatchForEntity(e, layerId, pattern, spacing);
+          }
+        }
+      } else if (e.type === 'ellipse' && e.rx > EPS && e.ry > EPS) {
+        const nx = (pt.x - e.cx) / e.rx;
+        const ny = (pt.y - e.cy) / e.ry;
+        if (nx * nx + ny * ny < 1.0) {
+          const area = Math.PI * e.rx * e.ry;
+          if (area < bestArea) {
+            bestArea = area;
+            bestEntity = createHatchForEntity(e, layerId, pattern, spacing);
+          }
+        }
+      }
+    }
+
+    // 2. Check minimal closed planar face formed by lines / rects / polygons / polylines / arcs
+    const face = buildPlanarFaceAtPoint(pt, pool);
+    if (face && face.area < bestArea) {
+      const minX = Math.min(...face.points.map((p) => p.x));
+      const maxX = Math.max(...face.points.map((p) => p.x));
+      const minY = Math.min(...face.points.map((p) => p.y));
+      const maxY = Math.max(...face.points.map((p) => p.y));
+      if (maxX - minX > EPS && maxY - minY > EPS) {
+        bestArea = face.area;
+        bestEntity = {
+          id: createId('ht'),
+          layerId,
+          type: 'hatch',
+          x: minX,
+          y: minY,
+          width: maxX - minX,
+          height: maxY - minY,
+          pattern,
+          spacing,
+          shape: 'polygon',
+          points: face.points,
+        };
+      }
+    }
+
+    return bestEntity;
+  };
+
+  if (preferredEntities && preferredEntities.length > 0) {
+    const selHit = findIn(preferredEntities);
+    if (selHit) return selHit;
+  }
+  return findIn(entities);
+}
+
 export function computeSnap(
   cursorWorld: Point2D,
   entities: CadEntity[],
@@ -1087,10 +1548,17 @@ export function translateEntity(entity: CadEntity, dx: number, dy: number, newId
     case 'line':
       return { ...entity, id, x1: entity.x1 + dx, y1: entity.y1 + dy, x2: entity.x2 + dx, y2: entity.y2 + dy };
     case 'rect':
-    case 'hatch':
     case 'point':
     case 'text':
       return { ...entity, id, x: entity.x + dx, y: entity.y + dy };
+    case 'hatch':
+      return {
+        ...entity,
+        id,
+        x: entity.x + dx,
+        y: entity.y + dy,
+        ...(entity.points ? { points: entity.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) } : {}),
+      };
     case 'polyline':
       return { ...entity, id, points: entity.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
     case 'circle':
@@ -1295,6 +1763,7 @@ export function mirrorEntity(entity: CadEntity, a: Point2D, b: Point2D, newId?: 
         y: Math.min(p1.y, p2.y),
         width: Math.abs(p2.x - p1.x),
         height: Math.abs(p2.y - p1.y),
+        ...(entity.points ? { points: entity.points.map((p) => mirrorPoint(p, a, b)) } : {}),
       };
     }
     case 'xline':
@@ -1334,7 +1803,15 @@ export function scaleEntity(entity: CadEntity, origin: Point2D, factor: number):
     }
     case 'hatch': {
       const p = sp({ x: entity.x, y: entity.y });
-      return { ...entity, x: p.x, y: p.y, width: entity.width * f, height: entity.height * f, spacing: entity.spacing * f };
+      return {
+        ...entity,
+        x: p.x,
+        y: p.y,
+        width: entity.width * f,
+        height: entity.height * f,
+        spacing: entity.spacing * f,
+        ...(entity.points ? { points: entity.points.map(sp) } : {}),
+      };
     }
     case 'polyline':
       return { ...entity, points: entity.points.map(sp) };
@@ -1536,7 +2013,7 @@ export function trimEntityAtPoint(
 }
 
 /**
- * Parse AutoCAD coordinate input string relative to optional base point:
+ * Parse CAD coordinate input string relative to optional base point:
  * - "100,50" -> absolute (100, 50)
  * - "@100,50" -> relative (+100, +50)
  * - "@120<45" -> relative polar (distance 120, angle 45 deg)

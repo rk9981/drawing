@@ -24,7 +24,7 @@ import {
 } from './auth/localAuth';
 import { AuthModal, type AuthTab } from './components/AuthModal';
 import { CadCanvas, type CadCanvasHandle } from './components/CadCanvas';
-import { CommandBar } from './components/CommandBar';
+import { CommandBar, type CommandBarHandle } from './components/CommandBar';
 import { RightInspector, type InspectorTab } from './components/RightInspector';
 import { TopRibbon } from './components/TopRibbon';
 
@@ -91,7 +91,7 @@ const DEFAULT_SETTINGS: DraftingSettings = {
   arraySpacingY: 80,
   textHeight: 16,
   hatchPattern: 'ansi31',
-  hatchSpacing: 8,
+  hatchSpacing: 3.5,
 };
 
 function loadDocumentForUser(user: LocalUser | null): CadDocument {
@@ -129,8 +129,6 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('properties');
 
-  const [cursorWorld, setCursorWorld] = useState<Point2D>({ x: 0, y: 0 });
-  const [zoom, setZoom] = useState(1);
   const [prompt, setPrompt] = useState('Type a command');
   const [promptOptions, setPromptOptions] = useState<CommandOption[]>([]);
   const [cmdLog, setCmdLog] = useState<CommandLogEntry[]>([
@@ -147,7 +145,24 @@ export default function App() {
   ]);
 
   const canvasRef = useRef<CadCanvasHandle>(null);
+  const commandBarRef = useRef<CommandBarHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const docEntitiesRef = useRef(doc.entities);
+  docEntitiesRef.current = doc.entities;
+
+  const handleCursorMove = useCallback((pt: Point2D, z: number) => {
+    commandBarRef.current?.updateCoords(pt, z);
+  }, []);
+
+  const handlePromptChange = useCallback((nextPrompt: string, nextOptions?: CommandOption[]) => {
+    setPrompt(nextPrompt);
+    setPromptOptions(nextOptions ?? []);
+  }, []);
+
+  const handleOpenProperties = useCallback(() => {
+    setShowInspector(true);
+    setInspectorTab('properties');
+  }, []);
 
   const addLog = useCallback((kind: CommandLogEntry['kind'], text: string) => {
     setCmdLog((prev) => [...prev.slice(-140), { id: createId('lg'), kind, text }]);
@@ -203,14 +218,35 @@ export default function App() {
     }
   }, []);
 
-  // Persist document automatically in localStorage scoped to current user (or guest)
+  // Persist document in localStorage with debounce so drawing & selecting stay instant
+  const latestDocSaveRef = useRef<{ key: string; doc: CadDocument }>({
+    key: getUserDocStorageKey(currentUser),
+    doc,
+  });
+  latestDocSaveRef.current = { key: getUserDocStorageKey(currentUser), doc };
+
   useEffect(() => {
-    try {
-      localStorage.setItem(getUserDocStorageKey(currentUser), JSON.stringify(doc));
-    } catch {
-      // Ignore quota errors
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(latestDocSaveRef.current.key, JSON.stringify(latestDocSaveRef.current.doc));
+      } catch {
+        // Ignore quota errors
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
   }, [currentUser, doc]);
+
+  useEffect(() => {
+    const flush = () => {
+      try {
+        localStorage.setItem(latestDocSaveRef.current.key, JSON.stringify(latestDocSaveRef.current.doc));
+      } catch {
+        // Ignore quota errors
+      }
+    };
+    window.addEventListener('beforeunload', flush);
+    return () => window.removeEventListener('beforeunload', flush);
+  }, []);
 
   const handleOpenAuth = useCallback((tab: AuthTab) => {
     setAuthTab(tab);
@@ -247,6 +283,38 @@ export default function App() {
 
   const commitDoc = useCallback((next: CadDocument) => {
     setHistory((prev) => pushHistory(prev, { ...next, updatedAt: Date.now() }));
+  }, []);
+
+  const handleChangeUnit = useCallback((u: DrawingUnit) => {
+    setHistory((prev) => pushHistory(prev, { ...prev.present, unit: u, updatedAt: Date.now() }));
+  }, []);
+
+  const handleRenameDoc = useCallback((name: string) => {
+    setHistory((prev) => pushHistory(prev, { ...prev.present, name, updatedAt: Date.now() }));
+  }, []);
+
+  const handleSetActiveLayer = useCallback((layerId: string) => {
+    setHistory((prev) => pushHistory(prev, { ...prev.present, activeLayerId: layerId, updatedAt: Date.now() }));
+  }, []);
+
+  const handleOpenLayersTab = useCallback(() => {
+    setShowInspector(true);
+    setInspectorTab('layers');
+  }, []);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedIds(docEntitiesRef.current.map((e) => e.id));
+  }, []);
+
+  const handleZoomExtents = useCallback(() => canvasRef.current?.zoomExtents(), []);
+  const handleZoomBy = useCallback((factor: number) => canvasRef.current?.zoomBy(factor), []);
+  const handleImportClick = useCallback(() => fileInputRef.current?.click(), []);
+  const handleTogglePaperLight = useCallback(() => {
+    setSettings((s) => ({ ...s, paperLight: !s.paperLight }));
+  }, []);
+  const handleToggleInspector = useCallback(() => {
+    setShowInspector((v) => !v);
+    window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
   }, []);
 
   const handleCommitEntities = useCallback(
@@ -551,7 +619,7 @@ export default function App() {
     [addLog]
   );
 
-  // Handle clickable AutoCAD 2020 command line bracket options ([Undo], [Close], [Dimensions], [Diameter], [Radius])
+  // Handle clickable command line bracket options ([Undo], [Close], [Dimensions], [Diameter], [Radius])
   const handleTriggerOption = useCallback(
     (key: string) => {
       const upper = key.toUpperCase();
@@ -1075,8 +1143,8 @@ export default function App() {
       <TopRibbon
         docName={doc.name}
         docUnit={doc.unit}
-        onChangeUnit={(u: DrawingUnit) => commitDoc({ ...doc, unit: u })}
-        onRenameDoc={(name) => commitDoc({ ...doc, name })}
+        onChangeUnit={handleChangeUnit}
+        onRenameDoc={handleRenameDoc}
         activeTool={activeTool}
         onSelectTool={setActiveTool}
         activeBlock={activeBlock}
@@ -1087,14 +1155,11 @@ export default function App() {
         onSetDimRadiusMode={setDimRadiusMode}
         layers={doc.layers}
         activeLayerId={doc.activeLayerId}
-        onSetActiveLayer={(layerId) => commitDoc({ ...doc, activeLayerId: layerId })}
+        onSetActiveLayer={handleSetActiveLayer}
         onUpdateLayer={handleUpdateLayer}
         activeColor={activeColor}
         onApplyColor={handleApplyColor}
-        onOpenLayersTab={() => {
-          setShowInspector(true);
-          setInspectorTab('layers');
-        }}
+        onOpenLayersTab={handleOpenLayersTab}
         settings={settings}
         onUpdateSettings={updateSettings}
         canUndo={history.past.length > 0}
@@ -1112,23 +1177,20 @@ export default function App() {
         onArrayRect={handleArrayRect}
         onDeleteSelection={handleDeleteSelection}
         onClearScreen={handleClearScreen}
-        onSelectAll={() => setSelectedIds(doc.entities.map((e) => e.id))}
-        onZoomExtents={() => canvasRef.current?.zoomExtents()}
-        onZoomBy={(factor) => canvasRef.current?.zoomBy(factor)}
+        onSelectAll={handleSelectAll}
+        onZoomExtents={handleZoomExtents}
+        onZoomBy={handleZoomBy}
         onNewDrawing={handleNewDrawing}
         onLoadTemplate={handleLoadTemplate}
-        onImportClick={() => fileInputRef.current?.click()}
+        onImportClick={handleImportClick}
         onExportDXF={handleExportDXF}
         onExportSVG={handleExportSVG}
         onExportPNG={handleExportPNG}
         onExportJSON={handleExportJSON}
         paperLight={settings.paperLight}
-        onTogglePaperLight={() => updateSettings({ paperLight: !settings.paperLight })}
+        onTogglePaperLight={handleTogglePaperLight}
         showInspector={showInspector}
-        onToggleInspector={() => {
-          setShowInspector((v) => !v);
-          window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
-        }}
+        onToggleInspector={handleToggleInspector}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
         currentUser={currentUser}
@@ -1150,21 +1212,12 @@ export default function App() {
           canRedo={history.future.length > 0}
           onUndo={handleUndo}
           onRedo={handleRedo}
-          onOpenProperties={() => {
-            setShowInspector(true);
-            setInspectorTab('properties');
-          }}
+          onOpenProperties={handleOpenProperties}
           onUpdateSettings={updateSettings}
           onSetSelectedIds={setSelectedIds}
           onCommitEntities={handleCommitEntities}
-          onCursorMove={(pt, z) => {
-            setCursorWorld(pt);
-            setZoom(z);
-          }}
-          onPromptChange={(nextPrompt, nextOptions) => {
-            setPrompt(nextPrompt);
-            setPromptOptions(nextOptions ?? []);
-          }}
+          onCursorMove={handleCursorMove}
+          onPromptChange={handlePromptChange}
           onLog={addLog}
           onSelectTool={setActiveTool}
         />
@@ -1183,22 +1236,21 @@ export default function App() {
             onAddLayer={handleAddLayer}
             onUpdateLayer={handleUpdateLayer}
             onDeleteLayer={handleDeleteLayer}
-            onSetActiveLayer={(layerId) => commitDoc({ ...doc, activeLayerId: layerId })}
+            onSetActiveLayer={handleSetActiveLayer}
             onLoadTemplate={handleLoadTemplate}
           />
         )}
       </main>
 
       <CommandBar
+        ref={commandBarRef}
         prompt={prompt}
         options={promptOptions}
         onTriggerOption={handleTriggerOption}
         history={cmdLog}
         onSubmitCommand={handleSubmitCommand}
-        cursorWorld={cursorWorld}
-        zoom={zoom}
         unit={doc.unit}
-        onChangeUnit={(u: DrawingUnit) => commitDoc({ ...doc, unit: u })}
+        onChangeUnit={handleChangeUnit}
         settings={settings}
         onUpdateSettings={updateSettings}
         selectedCount={selectedIds.length}
