@@ -20,6 +20,7 @@ import {
   type CadEntity,
   type CadLayer,
   type DraftingSettings,
+  type HatchDashStyle,
   type HatchPattern,
   type LineType,
 } from '../cad/types';
@@ -233,11 +234,52 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                       </select>
                     </label>
                     <NumField
-                      label="Hatch Spacing"
+                      label="Hatch Spacing (mm)"
                       step={0.5}
                       value={settings.hatchSpacing}
                       onChange={(n) => onUpdateSettings({ hatchSpacing: Math.max(0.5, Math.min(50, n)) })}
                     />
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((mm) => (
+                      <button
+                        key={mm}
+                        type="button"
+                        onClick={() => onUpdateSettings({ hatchSpacing: mm })}
+                        className={`flex-1 py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
+                          Math.abs(settings.hatchSpacing - mm) < 0.05
+                            ? 'bg-[#2563EB] border-[#60A5FA] text-white font-semibold'
+                            : 'bg-[#16191E] hover:bg-[#243040] border-[#303744] text-[#CBD5E1]'
+                        }`}
+                      >
+                        {mm}mm
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-[#8E99A8] font-medium">Hatch Symbol Style</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['solid', 'Solid'],
+                          ['dashed', 'Dash - - -'],
+                          ['dashdot', 'Dash-Dot'],
+                        ] as Array<[HatchDashStyle, string]>
+                      ).map(([styleId, label]) => (
+                        <button
+                          key={styleId}
+                          type="button"
+                          onClick={() => onUpdateSettings({ hatchDashStyle: styleId })}
+                          className={`py-1 rounded border text-[10px] font-mono cursor-pointer ${
+                            (settings.hatchDashStyle ?? 'solid') === styleId
+                              ? 'bg-[#0284C7] border-[#38BDF8] text-white font-semibold'
+                              : 'bg-[#16191E] hover:bg-[#243040] border-[#303744] text-[#CBD5E1]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
@@ -588,33 +630,86 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                     )}
 
                     {single.type === 'hatch' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="flex flex-col gap-0.5">
-                          <span className="text-[10px] text-[#8E99A8] font-medium">Pattern</span>
-                          <select
-                            value={single.pattern}
-                            onChange={(ev) =>
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="flex flex-col gap-0.5">
+                            <span className="text-[10px] text-[#8E99A8] font-medium">Pattern</span>
+                            <select
+                              value={single.pattern}
+                              onChange={(ev) =>
+                                onUpdateEntities([single.id], (e) =>
+                                  e.type === 'hatch' ? { ...e, pattern: ev.target.value as HatchPattern } : e
+                                )
+                              }
+                              className="bg-[#16191E] border border-[#303744] rounded px-2 py-1 text-xs text-[#E6EAF0]"
+                            >
+                              {HATCH_PATTERNS.map((p) => (
+                                <option key={p.id} value={p.id}>{p.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <NumField
+                            label="Spacing (mm)"
+                            step={0.5}
+                            value={single.spacing}
+                            onChange={(v) =>
                               onUpdateEntities([single.id], (e) =>
-                                e.type === 'hatch' ? { ...e, pattern: ev.target.value as HatchPattern } : e
+                                e.type === 'hatch' ? { ...e, spacing: Math.max(0.5, Math.min(50, v)) } : e
                               )
                             }
-                            className="bg-[#16191E] border border-[#303744] rounded px-2 py-1 text-xs text-[#E6EAF0]"
-                          >
-                            {HATCH_PATTERNS.map((p) => (
-                              <option key={p.id} value={p.id}>{p.label}</option>
+                          />
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3, 4, 5].map((mm) => (
+                            <button
+                              key={mm}
+                              type="button"
+                              onClick={() =>
+                                onUpdateEntities([single.id], (e) =>
+                                  e.type === 'hatch' ? { ...e, spacing: mm } : e
+                                )
+                              }
+                              className={`flex-1 py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
+                                Math.abs(single.spacing - mm) < 0.05
+                                  ? 'bg-[#2563EB] border-[#60A5FA] text-white font-semibold'
+                                  : 'bg-[#16191E] hover:bg-[#243040] border-[#303744] text-[#CBD5E1]'
+                              }`}
+                            >
+                              {mm}mm
+                            </button>
+                          ))}
+                        </div>
+                        <div className="space-y-1">
+                          <span className="text-[10px] text-[#8E99A8] font-medium">Symbol Style</span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                ['solid', 'Solid'],
+                                ['dashed', 'Dash - - -'],
+                                ['dashdot', 'Dash-Dot'],
+                              ] as Array<[HatchDashStyle, string]>
+                            ).map(([styleId, label]) => (
+                              <button
+                                key={styleId}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateEntities([single.id], (e) =>
+                                    e.type === 'hatch'
+                                      ? { ...e, dashStyle: styleId === 'solid' ? undefined : styleId }
+                                      : e
+                                  )
+                                }
+                                className={`py-1 rounded border text-[10px] font-mono cursor-pointer ${
+                                  (single.dashStyle ?? 'solid') === styleId
+                                    ? 'bg-[#0284C7] border-[#38BDF8] text-white font-semibold'
+                                    : 'bg-[#16191E] hover:bg-[#243040] border-[#303744] text-[#CBD5E1]'
+                                }`}
+                              >
+                                {label}
+                              </button>
                             ))}
-                          </select>
-                        </label>
-                        <NumField
-                          label="Spacing"
-                          step={0.5}
-                          value={single.spacing}
-                          onChange={(v) =>
-                            onUpdateEntities([single.id], (e) =>
-                              e.type === 'hatch' ? { ...e, spacing: Math.max(0.5, Math.min(50, v)) } : e
-                            )
-                          }
-                        />
+                          </div>
+                        </div>
                       </div>
                     )}
 

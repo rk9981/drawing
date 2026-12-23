@@ -69,6 +69,7 @@ import {
   type DimFontFamily,
   type DraftingSettings,
   type DrawingUnit,
+  type HatchDashStyle,
   type HatchPattern,
   type LineType,
   type RibbonTabId,
@@ -77,6 +78,7 @@ import {
 import { CAD_BLOCKS } from '../cad/blocks';
 import { CAD_TEMPLATES } from '../cad/templates';
 import type { LocalUser } from '../auth/localAuth';
+import type { PdfExportOptions, PdfOrientation } from '../cad/pdf';
 
 interface TopRibbonProps {
   docName: string;
@@ -124,6 +126,7 @@ interface TopRibbonProps {
   onExportDXF: () => void;
   onExportSVG: () => void;
   onExportPNG: () => void;
+  onExportPDF: (options?: PdfExportOptions) => void;
   onExportJSON: () => void;
   paperLight: boolean;
   onTogglePaperLight: () => void;
@@ -193,6 +196,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   onExportDXF,
   onExportSVG,
   onExportPNG,
+  onExportPDF,
   onExportJSON,
   paperLight,
   onTogglePaperLight,
@@ -207,6 +211,8 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const [activeTab, setActiveTab] = useState<RibbonTabId>('home');
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [outputMenuOpen, setOutputMenuOpen] = useState(false);
+  const [pdfOrientation, setPdfOrientation] = useState<PdfOrientation>('landscape');
   const [circleMenuOpen, setCircleMenuOpen] = useState(false);
   const [layerMenuOpen, setLayerMenuOpen] = useState(false);
   const [circleMenuPos, setCircleMenuPos] = useState<{ left: number; top: number } | null>(null);
@@ -216,6 +222,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
 
   const appMenuRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+  const outputMenuRef = useRef<HTMLDivElement>(null);
   const circleMenuRef = useRef<HTMLDivElement>(null);
   const layerMenuRef = useRef<HTMLDivElement>(null);
 
@@ -228,6 +235,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
       const target = e.target as Node;
       if (appMenuRef.current && !appMenuRef.current.contains(target)) setAppMenuOpen(false);
       if (accountMenuRef.current && !accountMenuRef.current.contains(target)) setAccountMenuOpen(false);
+      if (outputMenuRef.current && !outputMenuRef.current.contains(target)) setOutputMenuOpen(false);
       if (circleMenuRef.current && !circleMenuRef.current.contains(target)) setCircleMenuOpen(false);
       if (layerMenuRef.current && !layerMenuRef.current.contains(target)) setLayerMenuOpen(false);
     };
@@ -406,6 +414,34 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                   </span>
                   <span className="font-mono text-[10px] text-[#94A3B8]">.png</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPDF({ paperSize: 'a4', orientation: pdfOrientation });
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Download className="w-4 h-4 text-[#F87171]" />
+                    Download PDF (A4)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">A4.pdf</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPDF({ paperSize: 'a3', orientation: pdfOrientation });
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Download className="w-4 h-4 text-[#FB7185]" />
+                    Download PDF (A3)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">A3.pdf</span>
+                </button>
               </div>
             )}
           </div>
@@ -577,14 +613,148 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onExportDXF}
-            className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] bg-[#2C4B72] hover:bg-[#365D8D] border border-[#4A90D9] text-white cursor-pointer"
-          >
-            <Download className="w-3 h-3" />
-            <span>Export DXF</span>
-          </button>
+          <div className="relative" ref={outputMenuRef}>
+            <button
+              type="button"
+              onClick={() => setOutputMenuOpen((v) => !v)}
+              title="Output — download drawing in PDF (A4/A3), DXF, SVG, PNG or JSON"
+              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-[2px] text-[10.5px] font-medium border cursor-pointer ${
+                outputMenuOpen
+                  ? 'bg-[#1D4ED8] border-[#60A5FA] text-white'
+                  : 'bg-[#2C4B72] hover:bg-[#365D8D] border-[#4A90D9] text-white'
+              }`}
+            >
+              <Download className="w-3 h-3" />
+              <span>Output</span>
+              <ChevronDown className="w-2.5 h-2.5 opacity-85" />
+            </button>
+            {outputMenuOpen && (
+              <div className="absolute right-0 top-[28px] w-60 bg-[#2F3742] border border-[#4D5869] shadow-2xl py-1 z-50 text-xs text-[#E6EAF0] rounded-[2px]">
+                <div className="px-3 py-1.5 border-b border-[#404A58] flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                    Output / Download
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {(['landscape', 'portrait'] as PdfOrientation[]).map((orient) => (
+                      <button
+                        key={orient}
+                        type="button"
+                        onClick={() => setPdfOrientation(orient)}
+                        title={`PDF ${orient}`}
+                        className={`px-1.5 py-0.5 rounded-[2px] text-[9.5px] border cursor-pointer ${
+                          pdfOrientation === orient
+                            ? 'bg-[#2563EB] border-[#60A5FA] text-white'
+                            : 'bg-[#232933] border-[#4D5869] text-[#CBD5E1] hover:bg-[#3A4557]'
+                        }`}
+                      >
+                        {orient === 'landscape' ? 'Land' : 'Port'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPDF({ paperSize: 'a4', orientation: pdfOrientation });
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Download className="w-3.5 h-3.5 text-[#F87171]" />
+                    PDF Sheet — A4
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">210×297</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPDF({ paperSize: 'a3', orientation: pdfOrientation });
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Download className="w-3.5 h-3.5 text-[#FB7185]" />
+                    PDF Sheet — A3
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">297×420</span>
+                </button>
+                <div className="my-1 border-t border-[#404A58]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportDXF();
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Download className="w-3.5 h-3.5 text-[#38BDF8]" />
+                    Vector CAD (DXF)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.dxf</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportSVG();
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Download className="w-3.5 h-3.5 text-[#A78BFA]" />
+                    Vector Image (SVG)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.svg</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportPNG();
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Printer className="w-3.5 h-3.5 text-[#E2E8F0]" />
+                    Plot Image (PNG)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.png</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportJSON();
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Save className="w-3.5 h-3.5 text-[#4ADE80]" />
+                    Project File (JSON)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.json</span>
+                </button>
+                <div className="my-1 border-t border-[#404A58]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onImportClick();
+                    setOutputMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Upload className="w-3.5 h-3.5 text-[#FACC15]" />
+                    Open / Import File
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">.dxf/.json</span>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={onTogglePaperLight}
@@ -1861,17 +2031,19 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
             </Panel>
             <Panel title="Hatch & Civil Symbols">
               <div className="flex items-center gap-2 px-1 h-full">
-                <div className="grid grid-cols-4 gap-1">
+                <div className="grid grid-cols-5 gap-1">
                   {(
                     [
                       ['concrete', 'RCC'],
                       ['granular', 'Granular'],
                       ['sand', 'Sand'],
                       ['steel', 'Steel'],
+                      ['dashed', '- - -'],
                       ['brick', 'Brick'],
                       ['soil', 'Soil'],
                       ['ansi31', 'Diag 45°'],
                       ['cross', 'Cross'],
+                      ['dashdot', '- · -'],
                     ] as const
                   ).map(([id, shortLabel]) => {
                     const active = settings.hatchPattern === id && activeTool === 'hatch';
@@ -1898,34 +2070,71 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     );
                   })}
                 </div>
-                <div className="flex flex-col justify-center gap-1 pl-1 border-l border-[#4B5565] text-[10px] text-[#CBD5E1]">
-                  <select
-                    value={settings.hatchPattern}
-                    onChange={(e) => {
-                      onUpdateSettings({ hatchPattern: e.target.value as HatchPattern });
-                      onSelectTool('hatch');
-                    }}
-                    title="All hatch symbols"
-                    className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white cursor-pointer"
-                  >
-                    {HATCH_PATTERNS.map((p) => (
-                      <option key={p.id} value={p.id}>{p.label}</option>
-                    ))}
-                  </select>
+                <div className="flex flex-col justify-center gap-1 pl-1.5 border-l border-[#4B5565] text-[10px] text-[#CBD5E1]">
                   <div className="flex items-center gap-1">
-                    <span className="text-[#94A3B8]">Density</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          hatchSpacing: Math.max(0.5, Math.round(settings.hatchSpacing * 0.75 * 10) / 10),
-                        })
-                      }
-                      title="More dense (closer hatch lines)"
-                      className="w-5 h-[20px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] rounded-[2px] text-[11px] font-bold text-white cursor-pointer"
+                    <select
+                      value={settings.hatchPattern}
+                      onChange={(e) => {
+                        onUpdateSettings({ hatchPattern: e.target.value as HatchPattern });
+                        onSelectTool('hatch');
+                      }}
+                      title="All hatch symbols"
+                      className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white cursor-pointer"
                     >
-                      +
-                    </button>
+                      {HATCH_PATTERNS.map((p) => (
+                        <option key={p.id} value={p.id}>{p.label}</option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-0.5 pl-1 border-l border-[#4B5565]" title="Symbol line style: Solid, Dash-Dash (- - -), or Dash-Dot (- · -)">
+                      {(
+                        [
+                          ['solid', 'Solid', 'Solid lines'],
+                          ['dashed', '- - -', 'Dash-Dash symbol (- - -)'],
+                          ['dashdot', '-·-', 'Dash-Dot symbol (- · -)'],
+                        ] as Array<[HatchDashStyle, string, string]>
+                      ).map(([styleId, label, title]) => {
+                        const isStyleActive = (settings.hatchDashStyle ?? 'solid') === styleId;
+                        return (
+                          <button
+                            key={styleId}
+                            type="button"
+                            onClick={() => {
+                              onUpdateSettings({ hatchDashStyle: styleId });
+                              onSelectTool('hatch');
+                            }}
+                            title={title}
+                            className={`h-[22px] px-1.5 rounded-[2px] border text-[9.5px] font-mono cursor-pointer whitespace-nowrap ${
+                              isStyleActive
+                                ? 'bg-[#0284C7] border-[#38BDF8] text-white font-semibold'
+                                : 'bg-[#252B34] hover:bg-[#3B4759] border-[#525E71] text-[#CBD5E1]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#94A3B8]">Gap</span>
+                    {[1, 2, 3, 4, 5].map((mm) => (
+                      <button
+                        key={mm}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings({ hatchSpacing: mm });
+                          onSelectTool('hatch');
+                        }}
+                        title={`Set hatch spacing to ${mm} mm`}
+                        className={`h-[20px] px-1.5 rounded-[2px] border text-[9.5px] font-mono cursor-pointer whitespace-nowrap ${
+                          Math.abs(settings.hatchSpacing - mm) < 0.05
+                            ? 'bg-[#2563EB] border-[#60A5FA] text-white font-semibold'
+                            : 'bg-[#252B34] hover:bg-[#3B4759] border-[#525E71] text-[#CBD5E1]'
+                        }`}
+                      >
+                        {mm}mm
+                      </button>
+                    ))}
                     <input
                       type="number"
                       min={0.5}
@@ -1938,21 +2147,9 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                           onUpdateSettings({ hatchSpacing: Math.min(50, n) });
                         }
                       }}
-                      title="Hatch spacing (smaller = denser lines)"
-                      className="w-11 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white text-center"
+                      title="Custom hatch spacing in mm"
+                      className="w-10 h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] font-mono text-white text-center"
                     />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          hatchSpacing: Math.min(50, Math.round(settings.hatchSpacing * 1.3 * 10) / 10),
-                        })
-                      }
-                      title="Less dense (wider hatch lines)"
-                      className="w-5 h-[20px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] rounded-[2px] text-[11px] font-bold text-white cursor-pointer"
-                    >
-                      −
-                    </button>
                   </div>
                 </div>
               </div>
@@ -2389,33 +2586,68 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
         )}
 
         {activeTab === 'output' && (
-          <Panel title="Plot & Export" last>
-            <BigBtn
-              label="Export DXF"
-              icon={<Download className="w-5 h-5 text-[#38BDF8]" />}
-              onClick={onExportDXF}
-            />
-            <BigBtn
-              label="Export SVG"
-              icon={<Download className="w-5 h-5 text-[#A78BFA]" />}
-              onClick={onExportSVG}
-            />
-            <BigBtn
-              label="Plot PNG"
-              icon={<Printer className="w-5 h-5 text-[#E2E8F0]" />}
-              onClick={onExportPNG}
-            />
-            <BigBtn
-              label="Save JSON"
-              icon={<Save className="w-5 h-5 text-[#4ADE80]" />}
-              onClick={onExportJSON}
-            />
-            <BigBtn
-              label="Import"
-              icon={<Upload className="w-5 h-5 text-[#FACC15]" />}
-              onClick={onImportClick}
-            />
-          </Panel>
+          <>
+            <Panel title="PDF Sheet (A4 / A3)">
+              <BigBtn
+                label="PDF A4"
+                shortcut="210×297 mm"
+                icon={<Download className="w-5 h-5 text-[#F87171]" />}
+                onClick={() => onExportPDF({ paperSize: 'a4', orientation: pdfOrientation })}
+              />
+              <BigBtn
+                label="PDF A3"
+                shortcut="297×420 mm"
+                icon={<Download className="w-5 h-5 text-[#FB7185]" />}
+                onClick={() => onExportPDF({ paperSize: 'a3', orientation: pdfOrientation })}
+              />
+              <div className="flex flex-col justify-center gap-1 px-1.5 text-[10px] text-[#CBD5E1]">
+                <span className="text-[#94A3B8]">Page Layout</span>
+                <div className="flex flex-col gap-1">
+                  {(['landscape', 'portrait'] as PdfOrientation[]).map((orient) => (
+                    <button
+                      key={orient}
+                      type="button"
+                      onClick={() => setPdfOrientation(orient)}
+                      className={`h-[20px] px-2 rounded-[2px] border text-[10px] cursor-pointer whitespace-nowrap ${
+                        pdfOrientation === orient
+                          ? 'bg-[#2563EB] border-[#60A5FA] text-white font-semibold'
+                          : 'bg-[#252B34] hover:bg-[#3B4759] border-[#525E71] text-[#CBD5E1]'
+                      }`}
+                    >
+                      {orient === 'landscape' ? 'Landscape' : 'Portrait'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </Panel>
+            <Panel title="Export Formats" last>
+              <BigBtn
+                label="Export DXF"
+                icon={<Download className="w-5 h-5 text-[#38BDF8]" />}
+                onClick={onExportDXF}
+              />
+              <BigBtn
+                label="Export SVG"
+                icon={<Download className="w-5 h-5 text-[#A78BFA]" />}
+                onClick={onExportSVG}
+              />
+              <BigBtn
+                label="Plot PNG"
+                icon={<Printer className="w-5 h-5 text-[#E2E8F0]" />}
+                onClick={onExportPNG}
+              />
+              <BigBtn
+                label="Save JSON"
+                icon={<Save className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={onExportJSON}
+              />
+              <BigBtn
+                label="Import"
+                icon={<Upload className="w-5 h-5 text-[#FACC15]" />}
+                onClick={onImportClick}
+              />
+            </Panel>
+          </>
         )}
       </div>
 

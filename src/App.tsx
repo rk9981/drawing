@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { exportToDXF, exportToSVG, importFromDXF, triggerDownload } from './cad/dxf';
+import { exportDocumentToPDF, type PdfExportOptions } from './cad/pdf';
 import { arrayEntitiesRect, createId, explodeEntity, joinLinesToPolyline, parseCoordinateInput, translateEntity } from './cad/geometry';
 import { createHistory, pushHistory, redoHistory, undoHistory, type HistoryState } from './cad/history';
 import { CAD_TEMPLATES, buildBlankTemplate } from './cad/templates';
@@ -92,6 +93,7 @@ const DEFAULT_SETTINGS: DraftingSettings = {
   textHeight: 16,
   hatchPattern: 'ansi31',
   hatchSpacing: 3.5,
+  hatchDashStyle: 'solid',
 };
 
 function loadDocumentForUser(user: LocalUser | null): CadDocument {
@@ -585,6 +587,16 @@ export default function App() {
     document.body.removeChild(a);
     addLog('info', `Plotted ${safeName}.png`);
   }, [addLog, doc.name]);
+
+  const handleExportPDF = useCallback(
+    (options?: PdfExportOptions) => {
+      const size = options?.paperSize ?? 'a4';
+      const orient = options?.orientation ?? 'landscape';
+      const filename = exportDocumentToPDF(doc, settings, { paperSize: size, orientation: orient });
+      addLog('info', `Downloaded ${filename} (${size.toUpperCase()} ${orient})`);
+    },
+    [addLog, doc, settings]
+  );
 
   const handleExportJSON = useCallback(() => {
     const safeName = doc.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase() || 'drawing';
@@ -1186,6 +1198,7 @@ export default function App() {
         onExportDXF={handleExportDXF}
         onExportSVG={handleExportSVG}
         onExportPNG={handleExportPNG}
+        onExportPDF={handleExportPDF}
         onExportJSON={handleExportJSON}
         paperLight={settings.paperLight}
         onTogglePaperLight={handleTogglePaperLight}

@@ -18,6 +18,7 @@ import type {
   CadLayer,
   DimensionStyleSettings,
   DraftingSettings,
+  HatchDashStyle,
   LineType,
   Point2D,
   PreviewState,
@@ -200,11 +201,12 @@ function getHatchCanvasPattern(
   pat: string,
   rawStepPx: number,
   color: string,
-  alpha: number
+  alpha: number,
+  dashStyle: HatchDashStyle = 'solid'
 ): CanvasPattern | null {
-  // Quantize spacing into tight integer buckets so zooming reuses cached tiles cleanly
-  const qStep = Math.max(3, Math.min(48, Math.round(rawStepPx)));
-  const key = `${pat}|${qStep}|${color}|${alpha.toFixed(2)}`;
+  // Quantize spacing into tight integer buckets so zooming and 1mm-5mm presets stay crisp
+  const qStep = Math.max(2, Math.min(48, Math.round(rawStepPx)));
+  const key = `${pat}|${qStep}|${color}|${alpha.toFixed(2)}|${dashStyle}`;
   if (hatchPatternCache.has(key)) {
     return hatchPatternCache.get(key) ?? null;
   }
@@ -212,17 +214,24 @@ function getHatchCanvasPattern(
   let tw = 32;
   let th = 32;
   if (pat === 'ansi31' || pat === 'cross') {
-    tw = th = qStep;
+    tw = dashStyle === 'solid' ? qStep : Math.max(12, Math.min(64, qStep * 2));
+    th = dashStyle === 'solid' ? qStep : Math.max(12, Math.min(64, qStep * 2));
   } else if (pat === 'steel') {
-    tw = th = Math.max(12, Math.min(72, Math.round(qStep * 2.4)));
+    tw = th = Math.max(14, Math.min(76, Math.round(qStep * 2.8)));
   } else if (pat === 'horizontal') {
-    tw = 16;
+    tw = dashStyle === 'solid' ? 16 : 24;
     th = qStep;
   } else if (pat === 'vertical') {
     tw = qStep;
-    th = 16;
+    th = dashStyle === 'solid' ? 16 : 24;
+  } else if (pat === 'dashed') {
+    tw = Math.max(16, Math.min(48, Math.round(qStep * 3)));
+    th = Math.max(4, Math.min(36, qStep * 2));
+  } else if (pat === 'dashdot') {
+    tw = Math.max(20, Math.min(56, Math.round(qStep * 3.5)));
+    th = Math.max(4, Math.min(36, qStep * 2));
   } else if (pat === 'dots') {
-    tw = th = Math.max(5, Math.min(36, qStep));
+    tw = th = dashStyle === 'solid' ? Math.max(5, Math.min(36, qStep)) : Math.max(14, Math.min(42, qStep * 2));
   } else if (pat === 'sand') {
     tw = th = Math.max(36, Math.min(96, Math.round(qStep * 9)));
   } else if (pat === 'concrete') {
@@ -251,24 +260,31 @@ function getHatchCanvasPattern(
   t.lineCap = 'round';
   t.lineJoin = 'round';
 
+  const applyDash = () => {
+    if (dashStyle === 'dashed') {
+      t.setLineDash([Math.max(3.5, Math.min(7, qStep * 0.85)), Math.max(2.5, Math.min(5, qStep * 0.55))]);
+    } else if (dashStyle === 'dashdot') {
+      t.setLineDash([Math.max(5, Math.min(9, qStep * 1.1)), 3, 1.2, 3]);
+    } else {
+      t.setLineDash([]);
+    }
+  };
+
   if (pat === 'ansi31' || pat === 'cross') {
+    applyDash();
+    const diagStep = dashStyle === 'solid' ? th : qStep;
     t.beginPath();
-    t.moveTo(0, th);
-    t.lineTo(tw, 0);
-    t.moveTo(-tw, th);
-    t.lineTo(tw, -th);
-    t.moveTo(0, th * 2);
-    t.lineTo(tw * 2, 0);
-    if (pat === 'cross') {
-      t.moveTo(0, 0);
-      t.lineTo(tw, th);
-      t.moveTo(-tw, 0);
-      t.lineTo(tw, th * 2);
-      t.moveTo(0, -th);
-      t.lineTo(tw * 2, th);
+    for (let off = -tw; off <= tw * 2; off += diagStep) {
+      t.moveTo(off, th);
+      t.lineTo(off + th, 0);
+      if (pat === 'cross') {
+        t.moveTo(off, 0);
+        t.lineTo(off + th, th);
+      }
     }
     t.stroke();
   } else if (pat === 'steel') {
+    applyDash();
     const gap = Math.max(2.5, tw * 0.24);
     t.beginPath();
     for (const off of [-tw, 0, tw]) {
@@ -278,13 +294,55 @@ function getHatchCanvasPattern(
       t.lineTo(off + gap + tw, 0);
     }
     t.stroke();
+  } else if (pat === 'dashed') {
+    // Crisp staggered - - - dashed lines
+    t.setLineDash([]);
+    const dashLen = Math.max(4, tw * 0.34);
+    const y0 = Math.floor(th * 0.25) + 0.5;
+    const y1 = Math.floor(th * 0.75) + 0.5;
+    t.beginPath();
+    t.moveTo(0, y0);
+    t.lineTo(dashLen, y0);
+    t.moveTo(tw * 0.5, y0);
+    t.lineTo(tw * 0.5 + dashLen, y0);
+    t.moveTo(tw * 0.25, y1);
+    t.lineTo(tw * 0.25 + dashLen, y1);
+    t.moveTo(tw * 0.75, y1);
+    t.lineTo(tw, y1);
+    if (tw * 0.75 + dashLen > tw) {
+      t.moveTo(0, y1);
+      t.lineTo(tw * 0.75 + dashLen - tw, y1);
+    }
+    t.stroke();
+  } else if (pat === 'dashdot') {
+    // Crisp staggered - · - · - lines
+    t.setLineDash([]);
+    const dashLen = Math.max(5, tw * 0.34);
+    const y0 = Math.floor(th * 0.25) + 0.5;
+    const y1 = Math.floor(th * 0.75) + 0.5;
+    t.beginPath();
+    t.moveTo(0, y0);
+    t.lineTo(dashLen, y0);
+    t.moveTo(tw * 0.5, y0);
+    t.lineTo(tw * 0.5 + dashLen, y0);
+    t.moveTo(tw * 0.25, y1);
+    t.lineTo(tw * 0.25 + dashLen, y1);
+    t.moveTo(tw * 0.75, y1);
+    t.lineTo(Math.min(tw, tw * 0.75 + dashLen), y1);
+    t.stroke();
+    t.fillRect(tw * 0.42 - 0.7, y0 - 0.7, 1.4, 1.4);
+    t.fillRect(tw * 0.92 - 0.7, y0 - 0.7, 1.4, 1.4);
+    t.fillRect(tw * 0.17 - 0.7, y1 - 0.7, 1.4, 1.4);
+    t.fillRect(tw * 0.67 - 0.7, y1 - 0.7, 1.4, 1.4);
   } else if (pat === 'horizontal') {
+    applyDash();
     const y = Math.floor(th * 0.5) + 0.5;
     t.beginPath();
     t.moveTo(0, y);
     t.lineTo(tw, y);
     t.stroke();
   } else if (pat === 'vertical') {
+    applyDash();
     const x = Math.floor(tw * 0.5) + 0.5;
     t.beginPath();
     t.moveTo(x, 0);
@@ -292,6 +350,13 @@ function getHatchCanvasPattern(
     t.stroke();
   } else if (pat === 'dots') {
     t.fillRect(tw * 0.5 - 0.9, th * 0.5 - 0.9, 1.8, 1.8);
+    if (dashStyle !== 'solid') {
+      const y = Math.floor(th * 0.25) + 0.5;
+      t.beginPath();
+      t.moveTo(2, y);
+      t.lineTo(Math.min(tw - 2, 7), y);
+      t.stroke();
+    }
   } else if (pat === 'sand') {
     const count = Math.max(36, Math.round((tw * th) / 70));
     for (let i = 0; i < count; i++) {
@@ -300,8 +365,30 @@ function getHatchCanvasPattern(
       const sz = i % 4 === 0 ? 1.6 : 1.05;
       t.fillRect(rx, ry, sz, sz);
     }
+    if (dashStyle !== 'solid') {
+      // Crisp - - - (or - · -) dash symbol overlay for Sand
+      const dashLen = dashStyle === 'dashdot' ? 6.5 : 5;
+      const dashCount = Math.max(10, Math.round((tw * th) / 220));
+      t.setLineDash([]);
+      t.beginPath();
+      for (let i = 0; i < dashCount; i++) {
+        const dx = hatchHash(i, 23, qStep) * tw;
+        const dy = Math.round(hatchHash(i, 29, qStep) * th) + 0.5;
+        t.moveTo(dx, dy);
+        t.lineTo(dx + dashLen, dy);
+        if (dx + dashLen > tw) {
+          t.moveTo(0, dy);
+          t.lineTo(dx + dashLen - tw, dy);
+        }
+        if (dashStyle === 'dashdot') {
+          t.fillRect((dx + dashLen + 2.2) % tw, dy - 0.7, 1.4, 1.4);
+        }
+      }
+      t.stroke();
+    }
   } else if (pat === 'concrete') {
     // Authentic RCC / Concrete: crisp crushed-aggregate triangles + fine sand stippling
+    applyDash();
     const grid = 3;
     const cell = tw / grid;
     for (let r = 0; r < grid; r++) {
@@ -327,8 +414,29 @@ function getHatchCanvasPattern(
       const dy = hatchHash(i, 17, qStep) * th;
       t.fillRect(dx, dy, 1.4, 1.4);
     }
+    if (dashStyle !== 'solid') {
+      // Crisp - - - dashes between RCC aggregates
+      t.setLineDash([]);
+      const dashLen = dashStyle === 'dashdot' ? 7 : 5.2;
+      const rows = 4;
+      t.beginPath();
+      for (let r = 0; r < rows; r++) {
+        const ry = Math.round(((r + 0.5) / rows) * th) + 0.5;
+        const offset = (r % 2) * (tw * 0.22);
+        for (let k = 0; k < 3; k++) {
+          const rx = (offset + k * (tw / 3)) % tw;
+          t.moveTo(rx, ry);
+          t.lineTo(rx + dashLen, ry);
+          if (dashStyle === 'dashdot') {
+            t.fillRect((rx + dashLen + 2.5) % tw, ry - 0.7, 1.4, 1.4);
+          }
+        }
+      }
+      t.stroke();
+    }
   } else if (pat === 'granular') {
     // Packed rounded gravel pebbles wrapped seamlessly across edges
+    applyDash();
     const rows = 4;
     const cols = 4;
     const cw = tw / cols;
@@ -354,6 +462,7 @@ function getHatchCanvasPattern(
       }
     }
   } else if (pat === 'brick') {
+    applyDash();
     const ch = th / 2;
     t.beginPath();
     t.moveTo(0, 0.5);
@@ -366,6 +475,7 @@ function getHatchCanvasPattern(
     t.lineTo(tw * 0.5, th);
     t.stroke();
   } else if (pat === 'soil') {
+    applyDash();
     const cell = tw / 2;
     const step = cell / 3.5;
     t.beginPath();
@@ -568,9 +678,16 @@ export function renderEntity(
         }
       };
 
-      const rawStep = Math.max(3, entity.spacing * vp.zoom);
+      const rawStep = Math.max(2, entity.spacing * vp.zoom);
       const alpha = isGhost ? 0.5 : 0.88;
-      const pattern = getHatchCanvasPattern(ctx, entity.pattern, rawStep, strokeColor, alpha);
+      const pattern = getHatchCanvasPattern(
+        ctx,
+        entity.pattern,
+        rawStep,
+        strokeColor,
+        alpha,
+        entity.dashStyle ?? 'solid'
+      );
 
       ctx.setLineDash([]);
       if (pattern) {

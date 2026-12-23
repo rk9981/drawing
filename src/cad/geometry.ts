@@ -5,6 +5,7 @@ import type {
   CircleEntity,
   DraftingSettings,
   GripHandle,
+  HatchDashStyle,
   HatchPattern,
   LineEntity,
   Point2D,
@@ -687,8 +688,10 @@ export function createHatchForEntity(
   entity: CadEntity,
   layerId: string,
   pattern: HatchPattern,
-  spacing: number
+  spacing: number,
+  dashStyle: HatchDashStyle = 'solid'
 ): CadEntity | null {
+  const dashProp = dashStyle === 'solid' ? undefined : dashStyle;
   if (entity.type === 'rect') {
     const x = Math.min(entity.x, entity.x + entity.width);
     const y = Math.min(entity.y, entity.y + entity.height);
@@ -705,6 +708,7 @@ export function createHatchForEntity(
       height,
       pattern,
       spacing,
+      dashStyle: dashProp,
       shape: 'rect',
     };
   }
@@ -720,6 +724,7 @@ export function createHatchForEntity(
       height: entity.r * 2,
       pattern,
       spacing,
+      dashStyle: dashProp,
       shape: 'circle',
     };
   }
@@ -735,6 +740,7 @@ export function createHatchForEntity(
       height: entity.ry * 2,
       pattern,
       spacing,
+      dashStyle: dashProp,
       shape: 'circle',
     };
   }
@@ -755,6 +761,7 @@ export function createHatchForEntity(
       height: maxY - minY,
       pattern,
       spacing,
+      dashStyle: dashProp,
       shape: 'polygon',
       points: pts,
     };
@@ -775,6 +782,7 @@ export function createHatchForEntity(
       height: maxY - minY,
       pattern,
       spacing,
+      dashStyle: dashProp,
       shape: 'polygon',
       points: pts.map((p) => ({ ...p })),
     };
@@ -1057,8 +1065,10 @@ export function findEnclosedHatchBoundary(
   layerId: string,
   pattern: HatchPattern,
   spacing: number,
-  preferredEntities?: CadEntity[]
+  preferredEntities?: CadEntity[],
+  dashStyle: HatchDashStyle = 'solid'
 ): CadEntity | null {
+  const dashProp = dashStyle === 'solid' ? undefined : dashStyle;
   const findIn = (pool: CadEntity[]): CadEntity | null => {
     let bestEntity: CadEntity | null = null;
     let bestArea = Infinity;
@@ -1071,7 +1081,7 @@ export function findEnclosedHatchBoundary(
           const area = Math.PI * e.r * e.r;
           if (area < bestArea) {
             bestArea = area;
-            bestEntity = createHatchForEntity(e, layerId, pattern, spacing);
+            bestEntity = createHatchForEntity(e, layerId, pattern, spacing, dashStyle);
           }
         }
       } else if (e.type === 'ellipse' && e.rx > EPS && e.ry > EPS) {
@@ -1081,7 +1091,7 @@ export function findEnclosedHatchBoundary(
           const area = Math.PI * e.rx * e.ry;
           if (area < bestArea) {
             bestArea = area;
-            bestEntity = createHatchForEntity(e, layerId, pattern, spacing);
+            bestEntity = createHatchForEntity(e, layerId, pattern, spacing, dashStyle);
           }
         }
       }
@@ -1106,6 +1116,7 @@ export function findEnclosedHatchBoundary(
           height: maxY - minY,
           pattern,
           spacing,
+          dashStyle: dashProp,
           shape: 'polygon',
           points: face.points,
         };

@@ -1201,19 +1201,26 @@ export const CadCanvas = memo(
             selIdsNow.length > 0
               ? getVisibleEntities().filter((ent) => selIdsNow.includes(ent.id))
               : undefined;
+          const dashStyle = settingsRef.current.hatchDashStyle ?? 'solid';
           const hatch = findEnclosedHatchBoundary(
             pt,
             getVisibleEntities(),
             activeLayerId,
             settingsRef.current.hatchPattern,
             settingsRef.current.hatchSpacing,
-            preferred
+            preferred,
+            dashStyle
           );
           if (hatch) {
             const patLabel =
               HATCH_PATTERNS.find((p) => p.id === settingsRef.current.hatchPattern)?.label ??
               settingsRef.current.hatchPattern;
-            onCommitEntities([...curDoc.entities, hatch], `Hatch (${patLabel}) filled inside drawn boundary`);
+            const styleNote =
+              dashStyle === 'dashed' ? ' (- - -)' : dashStyle === 'dashdot' ? ' (- · -)' : '';
+            onCommitEntities(
+              [...curDoc.entities, hatch],
+              `Hatch (${patLabel}${styleNote}) filled inside drawn boundary`
+            );
             scheduleRender();
             return true;
           }

@@ -203,7 +203,11 @@ export type HatchPattern =
   | 'sand'
   | 'steel'
   | 'brick'
-  | 'soil';
+  | 'soil'
+  | 'dashed'
+  | 'dashdot';
+
+export type HatchDashStyle = 'solid' | 'dashed' | 'dashdot';
 
 export const HATCH_PATTERNS: Array<{ id: HatchPattern; label: string }> = [
   { id: 'ansi31', label: 'Diagonal (45°)' },
@@ -212,6 +216,8 @@ export const HATCH_PATTERNS: Array<{ id: HatchPattern; label: string }> = [
   { id: 'granular', label: 'Granular / Gravel' },
   { id: 'sand', label: 'Sand' },
   { id: 'steel', label: 'Steel / Metal' },
+  { id: 'dashed', label: 'Dashed (- - -)' },
+  { id: 'dashdot', label: 'Dash-Dot (- · -)' },
   { id: 'brick', label: 'Brick Masonry' },
   { id: 'soil', label: 'Soil / Earth' },
   { id: 'horizontal', label: 'Horizontal' },
@@ -227,6 +233,7 @@ export interface HatchEntity extends BaseEntity {
   height: number;
   pattern: HatchPattern;
   spacing: number;
+  dashStyle?: HatchDashStyle;
   shape?: 'rect' | 'circle' | 'polygon';
   points?: Point2D[];
 }
@@ -362,6 +369,7 @@ export interface DraftingSettings {
   textHeight: number;
   hatchPattern: HatchPattern;
   hatchSpacing: number;
+  hatchDashStyle: HatchDashStyle;
 }
 
 export interface BoundingBox {
