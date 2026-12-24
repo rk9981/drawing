@@ -545,8 +545,22 @@ export function exportToSVG(doc: CadDocument, paperLight = false): string {
         const aLen = Math.min(e.textHeight * 0.75, span * 0.28);
         const gap = Math.min(span * 0.35, Math.max(e.textHeight * 0.6, dimLabel.length * e.textHeight * 0.34 + e.textHeight * 0.35));
 
-        body.push(`<line x1="${formatNumber(e.x1)}" y1="${formatNumber(sy(e.y1))}" x2="${formatNumber(d1x)}" y2="${formatNumber(d1y)}" ${baseStyle}/>`);
-        body.push(`<line x1="${formatNumber(e.x2)}" y1="${formatNumber(sy(e.y2))}" x2="${formatNumber(d2x)}" y2="${formatNumber(d2y)}" ${baseStyle}/>`);
+        const drawSvgExt = (ox: number, oy: number, dxp: number, dyp: number) => {
+          const ex = dxp - ox;
+          const ey = dyp - oy;
+          const el = Math.hypot(ex, ey);
+          if (el < 1e-3) return;
+          const eux = ex / el;
+          const euy = ey / el;
+          const stubLen = el / 6;
+          const overLen = stubLen * 0.28;
+          const backLen = stubLen - overLen;
+          body.push(
+            `<line x1="${formatNumber(dxp - eux * backLen)}" y1="${formatNumber(dyp - euy * backLen)}" x2="${formatNumber(dxp + eux * overLen)}" y2="${formatNumber(dyp + euy * overLen)}" ${baseStyle}/>`
+          );
+        };
+        drawSvgExt(e.x1, sy(e.y1), d1x, d1y);
+        drawSvgExt(e.x2, sy(e.y2), d2x, d2y);
         if (span > gap * 2 + 2) {
           body.push(`<line x1="${formatNumber(d1x)}" y1="${formatNumber(d1y)}" x2="${formatNumber(midX - ux * gap)}" y2="${formatNumber(midY - uy * gap)}" ${baseStyle}/>`);
           body.push(`<line x1="${formatNumber(midX + ux * gap)}" y1="${formatNumber(midY + uy * gap)}" x2="${formatNumber(d2x)}" y2="${formatNumber(d2y)}" ${baseStyle}/>`);

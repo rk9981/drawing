@@ -197,6 +197,14 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
   const fWeight = draft.fontWeight === 'normal' ? 500 : 700;
   const extOff = Math.min(12, (draft.extOffset ?? 2) * oScale);
   const extExt = Math.min(14, (draft.extExtend ?? 5) * oScale);
+  const fullExtH = Math.max(0, 26 - extOff) + extExt;
+  const stubH = fullExtH / 6;
+  const overH = extExt > 0 ? Math.min(extExt, stubH * 0.28) : 0;
+  const backH = stubH - overH;
+  const fullExtV = Math.max(0, 42 - extOff) + extExt;
+  const stubV = fullExtV / 6;
+  const overV = extExt > 0 ? Math.min(extExt, stubV * 0.28) : 0;
+  const backV = stubV - overV;
   const tv = draft.textVertical ?? 'centered';
   const ta = draft.textAlignment ?? 'aligned';
   const tOff = Math.min(14, (draft.textOffset ?? 4) * oScale);
@@ -313,10 +321,10 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
 
             {/* Horizontal Dimension (5 m) */}
             {!draft.suppressExtLine1 && (
-              <line x1="48" y1={64 - extOff} x2="48" y2={38 - extExt} stroke={extCol} strokeWidth={lw} />
+              <line x1="48" y1={38 + backH} x2="48" y2={38 - overH} stroke={extCol} strokeWidth={lw} />
             )}
             {!draft.suppressExtLine2 && (
-              <line x1="214" y1={64 - extOff} x2="214" y2={38 - extExt} stroke={extCol} strokeWidth={lw} />
+              <line x1="214" y1={38 + backH} x2="214" y2={38 - overH} stroke={extCol} strokeWidth={lw} />
             )}
             {!draft.suppressDimLine1 && (
               <line x1="48" y1="38" x2={tv === 'centered' ? 131 - gapH : 131} y2="38" stroke={lineCol} strokeWidth={lw} />
@@ -352,10 +360,10 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
 
             {/* Vertical Dimension (3 m) */}
             {!draft.suppressExtLine1 && (
-              <line x1={214 + extOff} y1="64" x2={256 + extExt} y2="64" stroke={extCol} strokeWidth={lw} />
+              <line x1={256 - backV} y1="64" x2={256 + overV} y2="64" stroke={extCol} strokeWidth={lw} />
             )}
             {!draft.suppressExtLine2 && (
-              <line x1={214 + extOff} y1="126" x2={256 + extExt} y2="126" stroke={extCol} strokeWidth={lw} />
+              <line x1={256 - backV} y1="126" x2={256 + overV} y2="126" stroke={extCol} strokeWidth={lw} />
             )}
             {!draft.suppressDimLine1 && (
               <line x1="256" y1="64" x2="256" y2={tv === 'centered' ? 95 - gapV : 95} stroke={lineCol} strokeWidth={lw} />

@@ -769,7 +769,7 @@ export function renderEntity(
       ctx.setLineDash([]);
       ctx.lineWidth = dimLW;
 
-      // Extension lines with independent color, gap, overshoot & suppress toggles
+      // Extension lines kept compact (1/6th of full extension length) anchored at each arrow tip
       const drawExt = (orig: Point2D, dimPt: Point2D) => {
         const ex = dimPt.x - orig.x;
         const ey = dimPt.y - orig.y;
@@ -778,9 +778,13 @@ export function renderEntity(
         const ux = ex / el;
         const uy = ey / el;
         const startGap = Math.min(extOffset, Math.max(0, el - 1));
+        const fullExtLen = Math.max(0, el - startGap) + extExtend;
+        const stubLen = fullExtLen / 6;
+        const overLen = extExtend > 0 ? Math.min(extExtend, stubLen * 0.28) : 0;
+        const backLen = stubLen - overLen;
         ctx.beginPath();
-        ctx.moveTo(orig.x + ux * startGap, orig.y + uy * startGap);
-        ctx.lineTo(dimPt.x + ux * extExtend, dimPt.y + uy * extExtend);
+        ctx.moveTo(dimPt.x - ux * backLen, dimPt.y - uy * backLen);
+        ctx.lineTo(dimPt.x + ux * overLen, dimPt.y + uy * overLen);
         ctx.stroke();
       };
       ctx.strokeStyle = dimExtColor;
