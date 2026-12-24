@@ -320,7 +320,9 @@ export interface ViewportState {
 }
 
 export type DimFontFamily = 'IBM Plex Mono' | 'Inter' | 'Arial' | 'Georgia' | 'Courier New';
-export type DimArrowStyle = 'arrow' | 'tick' | 'dot' | 'none';
+export type DimArrowStyle = 'arrow' | 'arrow_open' | 'tick' | 'dot' | 'none';
+export type DimTextVertical = 'centered' | 'above' | 'below';
+export type DimTextAlignment = 'aligned' | 'horizontal';
 
 export interface DimensionStyleSettings {
   fontFamily: DimFontFamily;
@@ -335,6 +337,23 @@ export interface DimensionStyleSettings {
   showBox: boolean;
   extOffset: number; // px gap from measured point
   extExtend: number; // px overshoot past dimension line
+  // Extended CAD Dimension Style Manager options
+  styleName?: string;
+  extColor?: string; // '' => match lineColor
+  dimLineWeight?: number; // px stroke width
+  suppressDimLine1?: boolean;
+  suppressDimLine2?: boolean;
+  suppressExtLine1?: boolean;
+  suppressExtLine2?: boolean;
+  textVertical?: DimTextVertical;
+  textAlignment?: DimTextAlignment;
+  textOffset?: number; // px gap from dimension line when above/below
+  prefix?: string;
+  suffix?: string;
+  decimalSeparator?: '.' | ',';
+  suppressTrailingZeros?: boolean;
+  scaleFactor?: number; // measurement multiplier (default 1)
+  overallScale?: number; // visual scale multiplier for text & arrows (default 1)
 }
 
 export interface DraftingSettings {

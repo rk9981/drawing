@@ -27,6 +27,7 @@ import { AuthModal, type AuthTab } from './components/AuthModal';
 import { CadCanvas, type CadCanvasHandle } from './components/CadCanvas';
 import { CommandBar, type CommandBarHandle } from './components/CommandBar';
 import { RightInspector, type InspectorTab } from './components/RightInspector';
+import { DimStyleModal } from './components/DimStyleModal';
 import { SaveDrawingModal, type ComputerSaveFormat } from './components/SaveDrawingModal';
 import { SavedLibraryModal } from './components/SavedLibraryModal';
 import { TopRibbon } from './components/TopRibbon';
@@ -38,21 +39,22 @@ import {
   type SavedDrawing,
 } from './cad/library';
 
-const DIM_STYLE_KEY = 'draftline_cad_dimstyle_v1';
+const DIM_STYLE_KEY = 'draftline_cad_dimstyle_v3';
 
 const DEFAULT_DIM_STYLE: DraftingSettings['dimStyle'] = {
   fontFamily: 'IBM Plex Mono',
   fontSizePx: 13,
   fontWeight: 'bold',
   precision: 2,
-  showUnit: false,
+  showUnit: true,
   arrowStyle: 'arrow',
-  arrowSize: 9,
+  arrowSize: 11,
   textColor: '',
-  lineColor: '',
-  showBox: true,
+  lineColor: '#FFFFFF',
+  extColor: '',
+  showBox: false,
   extOffset: 2,
-  extExtend: 4,
+  extExtend: 5,
 };
 
 function loadSavedDimStyle(): DraftingSettings['dimStyle'] {
@@ -142,6 +144,7 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('properties');
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
+  const [dimStyleModalOpen, setDimStyleModalOpen] = useState(false);
   const [currentSavedId, setCurrentSavedId] = useState<string | null>(null);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [savedCount, setSavedCount] = useState(0);
@@ -691,6 +694,11 @@ export default function App() {
     setLibraryModalOpen(true);
   }, [currentUser]);
 
+  const handleOpenDimStyle = useCallback(() => {
+    if (!currentUser) return;
+    setDimStyleModalOpen(true);
+  }, [currentUser]);
+
   const handleDrawingSaved = useCallback(
     (record: SavedDrawing | null, savedName: string, computerFormat: ComputerSaveFormat | null) => {
       const updatedDoc: CadDocument = { ...doc, name: savedName, updatedAt: Date.now() };
@@ -1150,6 +1158,10 @@ export default function App() {
         handleOpenLibraryModal();
         return;
       }
+      if (upper === 'DIMSTYLE' || upper === 'DDIM' || upper === 'DST' || upper === 'DIMSETUP') {
+        handleOpenDimStyle();
+        return;
+      }
       if (upper === 'LOGOUT' || upper === 'SIGNOUT') {
         handleLogout();
         return;
@@ -1192,6 +1204,7 @@ export default function App() {
       handleLogout,
       handleNewDrawing,
       handleOpenAuth,
+      handleOpenDimStyle,
       handleOpenLibraryModal,
       handleOpenSaveModal,
       handlePaste,
@@ -1409,6 +1422,7 @@ export default function App() {
         savedCount={isLocked ? 0 : savedCount}
         onOpenSaveModal={isLocked ? lockedNoop : handleOpenSaveModal}
         onOpenLibraryModal={isLocked ? lockedNoop : handleOpenLibraryModal}
+        onOpenDimStyle={isLocked ? lockedNoop : handleOpenDimStyle}
       />
 
       {isLocked ? (
@@ -1512,6 +1526,18 @@ export default function App() {
             onRequestSaveCurrent={handleOpenSaveModal}
             onImportFromComputer={handleImportClick}
             onLibraryChange={handleLibraryChange}
+          />
+          <DimStyleModal
+            open={dimStyleModalOpen}
+            dimStyle={settings.dimStyle}
+            docUnit={doc.unit}
+            onChangeUnit={handleChangeUnit}
+            onApply={(nextDimStyle) => {
+              updateSettings({ dimStyle: nextDimStyle });
+              addLog('info', `Dimension style set to "${nextDimStyle.styleName ?? 'Standard'}".`);
+              showToast(`Dimension style updated: ${nextDimStyle.styleName ?? 'Standard'}`);
+            }}
+            onClose={() => setDimStyleModalOpen(false)}
           />
         </>
       )}

@@ -140,6 +140,7 @@ interface TopRibbonProps {
   savedCount: number;
   onOpenSaveModal: () => void;
   onOpenLibraryModal: () => void;
+  onOpenDimStyle: () => void;
 }
 
 const RIBBON_TABS: Array<{ id: RibbonTabId; label: string }> = [
@@ -213,6 +214,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   savedCount,
   onOpenSaveModal,
   onOpenLibraryModal,
+  onOpenDimStyle,
 }) => {
   const [activeTab, setActiveTab] = useState<RibbonTabId>('home');
   const [appMenuOpen, setAppMenuOpen] = useState(false);
@@ -2129,6 +2131,35 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                   >
                     Box
                   </button>
+                  <div className="flex items-center gap-0.5 pl-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          dimStyle: { ...settings.dimStyle, fontSizePx: Math.max(6, settings.dimStyle.fontSizePx - 1) },
+                        })
+                      }
+                      title="Make dimension font smaller"
+                      className="px-1 h-[20px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[9.5px] font-bold text-white cursor-pointer"
+                    >
+                      A−
+                    </button>
+                    <span className="text-[9.5px] font-mono text-[#CBD5E1] min-w-[20px] text-center">
+                      {settings.dimStyle.fontSizePx}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          dimStyle: { ...settings.dimStyle, fontSizePx: Math.min(64, settings.dimStyle.fontSizePx + 1) },
+                        })
+                      }
+                      title="Make dimension font bigger"
+                      className="px-1 h-[20px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[9.5px] font-bold text-white cursor-pointer"
+                    >
+                      A+
+                    </button>
+                  </div>
                 </div>
               </div>
               <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
@@ -2143,11 +2174,20 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     }
                     className="h-[20px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-white"
                   >
-                    <option value="arrow">Arrow</option>
+                    <option value="arrow">Closed Filled</option>
+                    <option value="arrow_open">Closed Blank</option>
                     <option value="tick">Tick</option>
                     <option value="dot">Dot</option>
                     <option value="none">None</option>
                   </select>
+                  <button
+                    type="button"
+                    onClick={onOpenDimStyle}
+                    title="Open Dimension Style Manager (DIMSTYLE)"
+                    className="h-[20px] px-1.5 rounded-[2px] bg-[#2563EB] hover:bg-[#1D4ED8] border border-[#60A5FA]/70 text-[9.5px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Dim Style
+                  </button>
                   <input
                     type="number"
                     min={4}
@@ -2498,6 +2538,12 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 icon={<Ruler className="w-5 h-5 text-[#22D3EE]" />}
                 onClick={() => onUpdateSettings({ autoDimension: !settings.autoDimension })}
               />
+              <BigBtn
+                label="Dim Style"
+                shortcut="DIMSTYLE"
+                icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={onOpenDimStyle}
+              />
             </Panel>
 
             <Panel title="Mode & Unit">
@@ -2571,7 +2617,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
               </div>
             </Panel>
 
-            <Panel title="Dimension Font Setup">
+            <Panel title="Dimension Font">
               <div className="flex flex-col justify-center gap-1.5 px-1 text-[10px] text-[#CBD5E1]">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[#94A3B8]">Font</span>
@@ -2590,6 +2636,8 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -2601,13 +2649,13 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                       })
                     }
                     title="Bold dimension font"
-                    className={`h-[22px] px-2 rounded-[2px] border text-[10.5px] font-bold cursor-pointer ${
+                    className={`h-[22px] px-2.5 rounded-[2px] border text-[10.5px] font-bold cursor-pointer ${
                       settings.dimStyle.fontWeight === 'bold'
                         ? 'bg-[#2563EB] border-[#60A5FA] text-white'
                         : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
                     }`}
                   >
-                    B
+                    B Bold
                   </button>
                   <button
                     type="button"
@@ -2617,7 +2665,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                       })
                     }
                     title="Toggle outline box around dimension text"
-                    className={`h-[22px] px-2 rounded-[2px] border text-[10px] cursor-pointer ${
+                    className={`h-[22px] px-2.5 rounded-[2px] border text-[10px] cursor-pointer ${
                       settings.dimStyle.showBox
                         ? 'bg-[#2563EB] border-[#60A5FA] text-white'
                         : 'bg-[#252B34] border-[#525E71] text-[#CBD5E1]'
@@ -2626,27 +2674,31 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     Box
                   </button>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[#94A3B8]">Size</span>
+              </div>
+            </Panel>
+
+            <Panel title="Font Size">
+              <div className="flex flex-col justify-center gap-1.5 px-1 text-[10px] text-[#CBD5E1]">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() =>
                       onUpdateSettings({
                         dimStyle: {
                           ...settings.dimStyle,
-                          fontSizePx: Math.max(8, settings.dimStyle.fontSizePx - 1),
+                          fontSizePx: Math.max(6, settings.dimStyle.fontSizePx - 1),
                         },
                       })
                     }
-                    title="Decrease dimension font size"
-                    className="w-6 h-[22px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[12px] font-bold text-white cursor-pointer"
+                    title="Decrease dimension font size (chota)"
+                    className="px-1.5 h-[22px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[10.5px] font-bold text-white cursor-pointer"
                   >
-                    −
+                    A−
                   </button>
                   <input
                     type="range"
-                    min={8}
-                    max={36}
+                    min={6}
+                    max={64}
                     value={settings.dimStyle.fontSizePx}
                     onChange={(e) =>
                       onUpdateSettings({
@@ -2654,7 +2706,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                       })
                     }
                     className="w-24 accent-[#38BDF8] cursor-pointer"
-                    title="Slide to resize dimension font"
+                    title="Slide to resize dimension font (6–64 px)"
                   />
                   <button
                     type="button"
@@ -2662,26 +2714,47 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                       onUpdateSettings({
                         dimStyle: {
                           ...settings.dimStyle,
-                          fontSizePx: Math.min(36, settings.dimStyle.fontSizePx + 1),
+                          fontSizePx: Math.min(64, settings.dimStyle.fontSizePx + 1),
                         },
                       })
                     }
-                    title="Increase dimension font size"
-                    className="w-6 h-[22px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[12px] font-bold text-white cursor-pointer"
+                    title="Increase dimension font size (bada)"
+                    className="px-1.5 h-[22px] rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[10.5px] font-bold text-white cursor-pointer"
                   >
-                    +
+                    A+
                   </button>
                   <input
                     type="number"
-                    min={8}
-                    max={36}
+                    min={6}
+                    max={64}
                     value={settings.dimStyle.fontSizePx}
                     onChange={(e) => {
-                      const n = Math.max(8, Math.min(36, Number(e.target.value) || 13));
+                      const n = Math.max(6, Math.min(64, Number(e.target.value) || 13));
                       onUpdateSettings({ dimStyle: { ...settings.dimStyle, fontSizePx: n } });
                     }}
-                    className="w-11 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white"
+                    className="w-11 h-[22px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] font-mono text-white text-center"
+                    title="Type exact font size (6–64 px)"
                   />
+                  <span className="text-[9.5px] text-[#94A3B8]">px</span>
+                </div>
+                <div className="flex items-center gap-0.5">
+                  {[8, 10, 12, 14, 18, 24, 32, 48].map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ dimStyle: { ...settings.dimStyle, fontSizePx: sz } })
+                      }
+                      title={`Set dimension font size to ${sz} px`}
+                      className={`h-[20px] min-w-[24px] px-1 rounded-[2px] border text-[9.5px] font-mono cursor-pointer transition-colors ${
+                        settings.dimStyle.fontSizePx === sz
+                          ? 'bg-[#2563EB] border-[#60A5FA] text-white font-bold'
+                          : 'bg-[#252B34] hover:bg-[#3B4759] border-[#4A5669] text-[#CBD5E1]'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
                 </div>
               </div>
             </Panel>
@@ -2699,7 +2772,8 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     }
                     className="h-[22px] px-1.5 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10.5px] text-white cursor-pointer"
                   >
-                    <option value="arrow">Arrow</option>
+                    <option value="arrow">Closed Filled</option>
+                    <option value="arrow_open">Closed Blank</option>
                     <option value="tick">Tick</option>
                     <option value="dot">Dot</option>
                     <option value="none">None</option>
@@ -2753,12 +2827,12 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     />
                   </label>
                 </div>
-                <div className="flex items-center gap-2">
-                  <label className="flex items-center gap-1" title="Dimension Line Color">
-                    <span className="text-[#94A3B8]">Line Color</span>
+                <div className="flex items-center gap-1.5">
+                  <label className="flex items-center gap-1" title="Dimension Line Color (default White)">
+                    <span className="text-[#94A3B8]">Line</span>
                     <input
                       type="color"
-                      value={settings.dimStyle.lineColor || '#4ADE80'}
+                      value={settings.dimStyle.lineColor || '#FFFFFF'}
                       onChange={(e) =>
                         onUpdateSettings({ dimStyle: { ...settings.dimStyle, lineColor: e.target.value } })
                       }
@@ -2766,27 +2840,48 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     />
                   </label>
                   <label className="flex items-center gap-1" title="Dimension Text Color">
-                    <span className="text-[#94A3B8]">Text Color</span>
+                    <span className="text-[#94A3B8]">Text</span>
                     <input
                       type="color"
-                      value={settings.dimStyle.textColor || settings.dimStyle.lineColor || '#4ADE80'}
+                      value={settings.dimStyle.textColor || settings.dimStyle.lineColor || '#FFFFFF'}
                       onChange={(e) =>
                         onUpdateSettings({ dimStyle: { ...settings.dimStyle, textColor: e.target.value } })
                       }
                       className="w-5 h-[20px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
                     />
                   </label>
-                  {(settings.dimStyle.lineColor || settings.dimStyle.textColor) && (
+                  <div className="flex items-center gap-0.5 pl-0.5">
+                    {['#FFFFFF', '#FF4D4D', '#FACC15', '#4ADE80', '#22D3EE', '#60A5FA'].map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            dimStyle: { ...settings.dimStyle, textColor: hex },
+                          })
+                        }
+                        title={`Dimension text color ${hex}`}
+                        style={{ backgroundColor: hex }}
+                        className={`w-3.5 h-3.5 rounded-[2px] border cursor-pointer ${
+                          (settings.dimStyle.textColor || settings.dimStyle.lineColor || '#FFFFFF').toUpperCase() === hex
+                            ? 'border-white ring-1 ring-[#38BDF8]'
+                            : 'border-[#525E71]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  {(settings.dimStyle.lineColor !== '#FFFFFF' || settings.dimStyle.textColor) && (
                     <button
                       type="button"
                       onClick={() =>
                         onUpdateSettings({
-                          dimStyle: { ...settings.dimStyle, lineColor: '', textColor: '' },
+                          dimStyle: { ...settings.dimStyle, lineColor: '#FFFFFF', textColor: '', extColor: '' },
                         })
                       }
+                      title="Reset dimension line to white"
                       className="h-[20px] px-1.5 rounded-[2px] bg-[#252B34] hover:bg-[#3B4759] border border-[#525E71] text-[9.5px] text-[#CBD5E1] cursor-pointer"
                     >
-                      Reset Auto
+                      White Line
                     </button>
                   )}
                 </div>

@@ -4,7 +4,7 @@ import type { CadDocument, CadEntity, CadLayer } from './types';
 function makeDefaultLayers(): CadLayer[] {
   return [
     { id: 'ly_0', name: '0 - Default', color: '#FFFFFF', lineType: 'continuous', lineWeight: 0.25, visible: true, locked: false, printable: true },
-    { id: 'ly_walls', name: 'WALLS', color: '#E2E8F0', lineType: 'continuous', lineWeight: 0.5, visible: true, locked: false, printable: true },
+    { id: 'ly_walls', name: 'WALLS', color: '#FFFFFF', lineType: 'continuous', lineWeight: 0.5, visible: true, locked: false, printable: true },
     { id: 'ly_doors', name: 'DOORS', color: '#FACC15', lineType: 'continuous', lineWeight: 0.25, visible: true, locked: false, printable: true },
     { id: 'ly_windows', name: 'WINDOWS', color: '#22D3EE', lineType: 'continuous', lineWeight: 0.25, visible: true, locked: false, printable: true },
     { id: 'ly_furniture', name: 'FURNITURE', color: '#94A3B8', lineType: 'continuous', lineWeight: 0.18, visible: true, locked: false, printable: true },

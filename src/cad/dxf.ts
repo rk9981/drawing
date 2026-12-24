@@ -157,7 +157,7 @@ export function exportToDXF(doc: CadDocument): string {
         push(20, formatNumber(g.mid.y, 4));
         push(30, 0);
         push(40, formatNumber(e.textHeight, 4));
-        push(1, e.textOverride ?? formatNumber(g.value, 2));
+        push(1, e.textOverride ?? `${formatNumber(g.value, 2)} ${doc.unit}`);
         break;
       }
       case 'radial_dim': {
@@ -529,11 +529,41 @@ export function exportToSVG(doc: CadDocument, paperLight = false): string {
         break;
       case 'dimension': {
         const g = getDimensionGeometry(e);
-        body.push(`<line x1="${formatNumber(e.x1)}" y1="${formatNumber(sy(e.y1))}" x2="${formatNumber(g.d1.x)}" y2="${formatNumber(sy(g.d1.y))}" ${baseStyle}/>`);
-        body.push(`<line x1="${formatNumber(e.x2)}" y1="${formatNumber(sy(e.y2))}" x2="${formatNumber(g.d2.x)}" y2="${formatNumber(sy(g.d2.y))}" ${baseStyle}/>`);
-        body.push(`<line x1="${formatNumber(g.d1.x)}" y1="${formatNumber(sy(g.d1.y))}" x2="${formatNumber(g.d2.x)}" y2="${formatNumber(sy(g.d2.y))}" ${baseStyle}/>`);
+        const dimLabel = e.textOverride ?? `${formatNumber(g.value, 2)} ${doc.unit}`;
+        const d1x = g.d1.x;
+        const d1y = sy(g.d1.y);
+        const d2x = g.d2.x;
+        const d2y = sy(g.d2.y);
+        const midX = g.mid.x;
+        const midY = sy(g.mid.y);
+        const dx = d2x - d1x;
+        const dy = d2y - d1y;
+        const span = Math.hypot(dx, dy) || 1;
+        const ang = Math.atan2(dy, dx);
+        const ux = dx / span;
+        const uy = dy / span;
+        const aLen = Math.min(e.textHeight * 0.75, span * 0.28);
+        const gap = Math.min(span * 0.35, Math.max(e.textHeight * 0.6, dimLabel.length * e.textHeight * 0.34 + e.textHeight * 0.35));
+
+        body.push(`<line x1="${formatNumber(e.x1)}" y1="${formatNumber(sy(e.y1))}" x2="${formatNumber(d1x)}" y2="${formatNumber(d1y)}" ${baseStyle}/>`);
+        body.push(`<line x1="${formatNumber(e.x2)}" y1="${formatNumber(sy(e.y2))}" x2="${formatNumber(d2x)}" y2="${formatNumber(d2y)}" ${baseStyle}/>`);
+        if (span > gap * 2 + 2) {
+          body.push(`<line x1="${formatNumber(d1x)}" y1="${formatNumber(d1y)}" x2="${formatNumber(midX - ux * gap)}" y2="${formatNumber(midY - uy * gap)}" ${baseStyle}/>`);
+          body.push(`<line x1="${formatNumber(midX + ux * gap)}" y1="${formatNumber(midY + uy * gap)}" x2="${formatNumber(d2x)}" y2="${formatNumber(d2y)}" ${baseStyle}/>`);
+        } else {
+          body.push(`<line x1="${formatNumber(d1x)}" y1="${formatNumber(d1y)}" x2="${formatNumber(d2x)}" y2="${formatNumber(d2y)}" ${baseStyle}/>`);
+        }
+        const arrowPoly = (tx: number, ty: number, dir: number) => {
+          const p1x = tx - aLen * Math.cos(dir - 0.3);
+          const p1y = ty - aLen * Math.sin(dir - 0.3);
+          const p2x = tx - aLen * Math.cos(dir + 0.3);
+          const p2y = ty - aLen * Math.sin(dir + 0.3);
+          return `<polygon points="${formatNumber(tx)},${formatNumber(ty)} ${formatNumber(p1x)},${formatNumber(p1y)} ${formatNumber(p2x)},${formatNumber(p2y)}" fill="${color}"/>`;
+        };
+        body.push(arrowPoly(d1x, d1y, ang + Math.PI));
+        body.push(arrowPoly(d2x, d2y, ang));
         body.push(
-          `<text x="${formatNumber(g.mid.x)}" y="${formatNumber(sy(g.mid.y))}" fill="${color}" font-family="IBM Plex Mono, monospace" font-size="${formatNumber(e.textHeight)}" text-anchor="middle">${escapeXml(e.textOverride ?? formatNumber(g.value, 2))}</text>`
+          `<text x="${formatNumber(midX)}" y="${formatNumber(midY)}" fill="${color}" font-family="IBM Plex Mono, monospace" font-size="${formatNumber(e.textHeight)}" text-anchor="middle" dominant-baseline="middle">${escapeXml(dimLabel)}</text>`
         );
         break;
       }

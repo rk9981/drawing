@@ -729,17 +729,35 @@ export function renderEntity(
 
     case 'dimension': {
       const ds = dimStyle;
-      const dimLineColor = selected ? '#38BDF8' : (entity.color ?? (ds?.lineColor || baseColor));
-      const dimTextColor = selected ? '#38BDF8' : (ds?.textColor || dimLineColor);
+      const adaptDimCol = (c: string) => {
+        const u = c.toUpperCase();
+        if (paperLight && u === '#FFFFFF') return '#111827';
+        if (!paperLight && u === '#111827') return '#FFFFFF';
+        return c;
+      };
+      const overallScale = Math.max(0.4, Math.min(4, ds?.overallScale ?? 1));
+      const rawLineCol = entity.color ?? (ds?.lineColor || baseColor);
+      const dimLineColor = selected ? '#38BDF8' : adaptDimCol(rawLineCol);
+      const dimExtColor = selected ? '#38BDF8' : adaptDimCol(ds?.extColor || rawLineCol);
+      const dimTextColor = selected ? '#38BDF8' : adaptDimCol(ds?.textColor || rawLineCol);
       const arrowStyle = ds?.arrowStyle ?? 'arrow';
-      const arrowSize = ds?.arrowSize ?? 9;
+      const arrowSize = (ds?.arrowSize ?? 11) * overallScale;
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
       const precision = ds?.precision ?? 2;
-      const showUnit = ds?.showUnit ?? false;
-      const showBox = ds?.showBox ?? true;
-      const extOffset = ds?.extOffset ?? 2;
-      const extExtend = ds?.extExtend ?? 4;
+      const showUnit = ds?.showUnit ?? true;
+      const showBox = ds?.showBox ?? false;
+      const extOffset = (ds?.extOffset ?? 2) * overallScale;
+      const extExtend = (ds?.extExtend ?? 5) * overallScale;
+      const textVertical = ds?.textVertical ?? 'centered';
+      const textAlignment = ds?.textAlignment ?? 'aligned';
+      const textOffset = (ds?.textOffset ?? 4) * overallScale;
+      const dimLW = selected ? Math.max(1.8, (ds?.dimLineWeight ?? 1.2) + 0.6) : (ds?.dimLineWeight ?? 1.2);
+      const scaleFactor = ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0 ? ds.scaleFactor : 1;
+      const decSep = ds?.decimalSeparator ?? '.';
+      const suppressZeros = ds?.suppressTrailingZeros !== false;
+      const prefix = ds?.prefix ?? '';
+      const suffix = ds?.suffix ?? '';
 
       const g = getDimensionGeometry(entity);
       const sp1 = worldToScreen({ x: entity.x1, y: entity.y1 }, vp);
@@ -749,11 +767,9 @@ export function renderEntity(
       const smid = worldToScreen(g.mid, vp);
 
       ctx.setLineDash([]);
-      ctx.strokeStyle = dimLineColor;
-      ctx.fillStyle = dimLineColor;
-      ctx.lineWidth = selected ? 1.8 : 1.1;
+      ctx.lineWidth = dimLW;
 
-      // Extension lines with configurable gap & overshoot
+      // Extension lines with independent color, gap, overshoot & suppress toggles
       const drawExt = (orig: Point2D, dimPt: Point2D) => {
         const ex = dimPt.x - orig.x;
         const ey = dimPt.y - orig.y;
@@ -767,26 +783,59 @@ export function renderEntity(
         ctx.lineTo(dimPt.x + ux * extExtend, dimPt.y + uy * extExtend);
         ctx.stroke();
       };
-      drawExt(sp1, sd1);
-      drawExt(sp2, sd2);
+      ctx.strokeStyle = dimExtColor;
+      if (!ds?.suppressExtLine1) drawExt(sp1, sd1);
+      if (!ds?.suppressExtLine2) drawExt(sp2, sd2);
 
-      // Dimension line
-      ctx.beginPath();
-      ctx.moveTo(sd1.x, sd1.y);
-      ctx.lineTo(sd2.x, sd2.y);
-      ctx.stroke();
+      // Measure label with Primary Units formatting (scale factor, separator, trailing zeros, prefix/suffix, unit)
+      const scaledVal = g.value * scaleFactor;
+      let numStr = suppressZeros
+        ? formatNumber(scaledVal, precision)
+        : Math.abs(scaledVal) < 1e-6
+          ? (0).toFixed(precision)
+          : scaledVal.toFixed(precision);
+      if (decSep === ',') numStr = numStr.replace('.', ',');
+      const unitPart = showUnit && unitLabel ? ` ${unitLabel}` : '';
+      const label = entity.textOverride ?? `${prefix}${numStr}${unitPart}${suffix}`;
+      const baseFontPx = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(11, Math.min(24, entity.textHeight * vp.zoom));
+      const fontPx = Math.max(6, Math.min(80, baseFontPx * overallScale));
+      ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
+      const tw = ctx.measureText(label).width;
 
-      // Configurable dimension arrowheads (Arrow / Architectural Tick / Dot / None)
       const ang = Math.atan2(sd2.y - sd1.y, sd2.x - sd1.x);
       const spanPx = Math.hypot(sd2.x - sd1.x, sd2.y - sd1.y);
-      const aLen = Math.min(arrowSize, Math.max(4, spanPx * 0.3));
+      const aLen = Math.min(arrowSize, Math.max(5, spanPx * 0.35));
+      const ux = Math.cos(ang);
+      const uy = Math.sin(ang);
+      const gapHalf = tw / 2 + 5;
+
+      // Dimension line — splits around centered text, stays continuous for Above/Below
+      ctx.strokeStyle = dimLineColor;
+      ctx.fillStyle = dimLineColor;
+      const shouldSplit = textVertical === 'centered' && spanPx > gapHalf * 2 + 6;
+      const pMid1 = { x: smid.x - ux * gapHalf, y: smid.y - uy * gapHalf };
+      const pMid2 = { x: smid.x + ux * gapHalf, y: smid.y + uy * gapHalf };
+      if (!ds?.suppressDimLine1) {
+        ctx.beginPath();
+        ctx.moveTo(sd1.x, sd1.y);
+        ctx.lineTo(shouldSplit ? pMid1.x : smid.x, shouldSplit ? pMid1.y : smid.y);
+        ctx.stroke();
+      }
+      if (!ds?.suppressDimLine2) {
+        ctx.beginPath();
+        ctx.moveTo(shouldSplit ? pMid2.x : smid.x, shouldSplit ? pMid2.y : smid.y);
+        ctx.lineTo(sd2.x, sd2.y);
+        ctx.stroke();
+      }
+
+      // Crisp arrowheads (Closed Filled / Closed Blank / Architectural Tick / Dot / None)
       const drawMarker = (tip: Point2D, dir: number) => {
         if (arrowStyle === 'none') return;
         if (arrowStyle === 'tick') {
           const half = Math.max(4, aLen * 0.6);
           const tickAng = ang + Math.PI / 4;
           ctx.save();
-          ctx.lineWidth = selected ? 2.2 : 1.8;
+          ctx.lineWidth = selected ? 2.2 : Math.max(1.8, dimLW + 0.5);
           ctx.beginPath();
           ctx.moveTo(tip.x - Math.cos(tickAng) * half, tip.y - Math.sin(tickAng) * half);
           ctx.lineTo(tip.x + Math.cos(tickAng) * half, tip.y + Math.sin(tickAng) * half);
@@ -796,38 +845,60 @@ export function renderEntity(
           ctx.beginPath();
           ctx.arc(tip.x, tip.y, Math.max(2, aLen * 0.3), 0, Math.PI * 2);
           ctx.fill();
-        } else {
+        } else if (arrowStyle === 'arrow_open') {
+          ctx.save();
           ctx.beginPath();
           ctx.moveTo(tip.x, tip.y);
           ctx.lineTo(tip.x - aLen * Math.cos(dir - 0.32), tip.y - aLen * Math.sin(dir - 0.32));
           ctx.lineTo(tip.x - aLen * Math.cos(dir + 0.32), tip.y - aLen * Math.sin(dir + 0.32));
           ctx.closePath();
+          ctx.fillStyle = paperLight ? '#F8FAFC' : '#212830';
+          ctx.fill();
+          ctx.strokeStyle = dimLineColor;
+          ctx.lineWidth = Math.max(1.1, dimLW);
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(tip.x, tip.y);
+          ctx.lineTo(tip.x - aLen * Math.cos(dir - 0.3), tip.y - aLen * Math.sin(dir - 0.3));
+          ctx.lineTo(tip.x - aLen * Math.cos(dir + 0.3), tip.y - aLen * Math.sin(dir + 0.3));
+          ctx.closePath();
           ctx.fill();
         }
       };
-      drawMarker(sd1, ang + Math.PI);
-      drawMarker(sd2, ang);
+      if (!ds?.suppressDimLine1) drawMarker(sd1, ang + Math.PI);
+      if (!ds?.suppressDimLine2) drawMarker(sd2, ang);
 
-      // Dimension text styled directly from Dimension Setup
-      const numStr = formatNumber(g.value, precision);
-      const label = entity.textOverride ?? (showUnit && unitLabel ? `${numStr} ${unitLabel}` : numStr);
-      const fontPx = ds ? Math.max(8, Math.min(36, ds.fontSizePx)) : Math.max(11, Math.min(18, entity.textHeight * vp.zoom));
-      ctx.save();
-      ctx.translate(smid.x, smid.y);
+      // Dimension text placement & alignment
       let textAng = ang;
       if (textAng > Math.PI / 2 || textAng < -Math.PI / 2) textAng += Math.PI;
-      ctx.rotate(textAng);
+      const normalShift =
+        textVertical === 'above'
+          ? -(fontPx / 2 + textOffset)
+          : textVertical === 'below'
+            ? fontPx / 2 + textOffset
+            : 0;
+
+      ctx.save();
+      ctx.translate(smid.x, smid.y);
+      if (textAlignment === 'aligned') {
+        ctx.rotate(textAng);
+        ctx.translate(0, normalShift);
+      } else {
+        // Horizontal text — shift perpendicularly relative to line angle so it stays cleanly clear of the line
+        ctx.translate(-Math.sin(textAng) * normalShift, Math.cos(textAng) * normalShift);
+      }
       ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
-      const tw = ctx.measureText(label).width;
       if (showBox) {
         ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.96)' : 'rgba(15, 23, 42, 0.92)';
         ctx.strokeStyle = dimLineColor;
         ctx.lineWidth = 0.9;
         ctx.fillRect(-tw / 2 - 4, -fontPx / 2 - 2, tw + 8, fontPx + 4);
         ctx.strokeRect(-tw / 2 - 4, -fontPx / 2 - 2, tw + 8, fontPx + 4);
-      } else {
-        ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.85)' : 'rgba(33, 40, 48, 0.85)';
-        ctx.fillRect(-tw / 2 - 2, -fontPx / 2 - 1, tw + 4, fontPx + 2);
+      } else if (textVertical === 'centered' && spanPx <= gapHalf * 2 + 6) {
+        ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.92)' : 'rgba(33, 40, 48, 0.92)';
+        ctx.fillRect(-tw / 2 - 3, -fontPx / 2 - 1, tw + 6, fontPx + 2);
       }
       ctx.fillStyle = dimTextColor;
       ctx.textAlign = 'center';
@@ -839,13 +910,20 @@ export function renderEntity(
 
     case 'radial_dim': {
       const ds = dimStyle;
-      const dimLineColor = selected ? '#38BDF8' : (entity.color ?? (ds?.lineColor || baseColor));
-      const dimTextColor = selected ? '#38BDF8' : (ds?.textColor || dimLineColor);
+      const adaptRadCol = (c: string) => {
+        const u = c.toUpperCase();
+        if (paperLight && u === '#FFFFFF') return '#111827';
+        if (!paperLight && u === '#111827') return '#FFFFFF';
+        return c;
+      };
+      const rawRadCol = entity.color ?? (ds?.lineColor || baseColor);
+      const dimLineColor = selected ? '#38BDF8' : adaptRadCol(rawRadCol);
+      const dimTextColor = selected ? '#38BDF8' : adaptRadCol(ds?.textColor || rawRadCol);
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
       const precision = ds?.precision ?? 2;
-      const showUnit = ds?.showUnit ?? false;
-      const arrowSize = ds?.arrowSize ?? 9;
+      const showUnit = ds?.showUnit ?? true;
+      const arrowSize = ds?.arrowSize ?? 11;
 
       const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
       const edgeW = {
@@ -889,7 +967,7 @@ export function renderEntity(
       const label = entity.isDiameter
         ? `Ø${formatNumber(entity.r * 2, precision)}${unitSuffix}`
         : `R${formatNumber(entity.r, precision)}${unitSuffix}`;
-      const fontPx = ds ? Math.max(8, Math.min(36, ds.fontSizePx)) : Math.max(9, Math.min(18, entity.textHeight * vp.zoom));
+      const fontPx = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
       const labelPos = {
         x: (start.x + edgeS.x) / 2,
         y: (start.y + edgeS.y) / 2,
@@ -1030,7 +1108,7 @@ export function renderEntity(
         vp
       );
       const label = `${formatNumber(radToDeg(sweep), 1)}°`;
-      const fontPx = ds ? Math.max(8, Math.min(36, ds.fontSizePx)) : Math.max(9, Math.min(18, entity.textHeight * vp.zoom));
+      const fontPx = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
       ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.96)' : 'rgba(15, 23, 42, 0.92)';
@@ -1450,7 +1528,7 @@ export function renderPreview(
             ? `${formatNumber(lenW, ds.precision)}`
             : `${formatNumber(lenW, ds?.precision ?? 2)} ${doc.unit}`;
       const mid = { x: (d1.x + d2.x) / 2, y: (d1.y + d2.y) / 2 };
-      const liveFontPx = ds ? Math.max(10, Math.min(26, ds.fontSizePx)) : 11;
+      const liveFontPx = ds ? Math.max(8, Math.min(48, ds.fontSizePx)) : 11;
       const liveFontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const liveFontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
       ctx.font = `${liveFontWeight} ${liveFontPx}px "${liveFontFamily}", sans-serif`;

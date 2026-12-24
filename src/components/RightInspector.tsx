@@ -243,6 +243,48 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                       })}
                     </div>
                   </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-[#8E99A8] font-medium">Dimension Font Size</span>
+                      <span className="text-[10px] font-mono text-[#CBD5E1]">{settings.dimStyle.fontSizePx}px</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            dimStyle: { ...settings.dimStyle, fontSizePx: Math.max(6, settings.dimStyle.fontSizePx - 1) },
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded border border-[#303744] bg-[#16191E] hover:bg-[#243040] text-[10px] font-bold text-white cursor-pointer"
+                      >
+                        A−
+                      </button>
+                      <input
+                        type="range"
+                        min={6}
+                        max={64}
+                        value={settings.dimStyle.fontSizePx}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            dimStyle: { ...settings.dimStyle, fontSizePx: Number(e.target.value) },
+                          })
+                        }
+                        className="flex-1 accent-[#38BDF8] cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            dimStyle: { ...settings.dimStyle, fontSizePx: Math.min(64, settings.dimStyle.fontSizePx + 1) },
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded border border-[#303744] bg-[#16191E] hover:bg-[#243040] text-[10px] font-bold text-white cursor-pointer"
+                      >
+                        A+
+                      </button>
+                    </div>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[10px] text-[#8E99A8] font-medium">Hatch Pattern</span>
