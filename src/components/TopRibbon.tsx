@@ -137,6 +137,9 @@ interface TopRibbonProps {
   currentUser: LocalUser | null;
   onOpenAuth: (tab: 'login' | 'register') => void;
   onLogout: () => void;
+  savedCount: number;
+  onOpenSaveModal: () => void;
+  onOpenLibraryModal: () => void;
 }
 
 const RIBBON_TABS: Array<{ id: RibbonTabId; label: string }> = [
@@ -207,6 +210,9 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   currentUser,
   onOpenAuth,
   onLogout,
+  savedCount,
+  onOpenSaveModal,
+  onOpenLibraryModal,
 }) => {
   const [activeTab, setActiveTab] = useState<RibbonTabId>('home');
   const [appMenuOpen, setAppMenuOpen] = useState(false);
@@ -356,13 +362,41 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 <button
                   type="button"
                   onClick={() => {
+                    onOpenSaveModal();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Save className="w-4 h-4 text-[#4ADE80]" />
+                    <span>Save Drawing…</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">Ctrl+S</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenLibraryModal();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <FolderOpen className="w-4 h-4 text-[#FACC15]" />
+                    <span>My Saved Files ({savedCount})</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[#94A3B8]">Ctrl+O</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     onImportClick();
                     setAppMenuOpen(false);
                   }}
                   className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#2C4B72] text-left cursor-pointer"
                 >
-                  <FolderOpen className="w-4 h-4 text-[#FACC15]" />
-                  <span>Open / Import (.dxf, .json)</span>
+                  <Upload className="w-4 h-4 text-[#38BDF8]" />
+                  <span>Import from PC (.dxf, .json)</span>
                 </button>
                 <button
                   type="button"
@@ -372,8 +406,8 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                   }}
                   className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#2C4B72] text-left cursor-pointer"
                 >
-                  <Save className="w-4 h-4 text-[#4ADE80]" />
-                  <span>Save Project (.json)</span>
+                  <Download className="w-4 h-4 text-[#4ADE80]" />
+                  <span>Download Project (.json)</span>
                 </button>
                 <div className="my-1 border-t border-[#404A58]" />
                 <button
@@ -461,19 +495,24 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
             </button>
             <button
               type="button"
-              onClick={onImportClick}
-              title="Open / Import DXF or JSON"
-              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+              onClick={onOpenLibraryModal}
+              title="My Saved Drawings & Folders (Ctrl+O)"
+              className="flex items-center gap-1 px-1.5 h-[22px] rounded-[2px] text-[10.5px] bg-[#2D3540] hover:bg-[#3A4557] border border-[#4D5C70] text-[#FDE047] cursor-pointer"
             >
               <FolderOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline text-[#E6EAF0]">Files</span>
+              {savedCount > 0 && (
+                <span className="font-mono text-[9.5px] text-[#94A3B8]">{savedCount}</span>
+              )}
             </button>
             <button
               type="button"
-              onClick={onExportJSON}
-              title="Save Project (.json)"
-              className="p-1 rounded-[2px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
+              onClick={onOpenSaveModal}
+              title="Save Drawing — Website & Computer (Ctrl+S)"
+              className="flex items-center gap-1 px-1.5 h-[22px] rounded-[2px] text-[10.5px] bg-[#1D4ED8]/70 hover:bg-[#2563EB] border border-[#60A5FA]/70 text-white cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Save</span>
             </button>
             <button
               type="button"
@@ -2791,6 +2830,20 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 </div>
               </div>
             </Panel>
+            <Panel title="Website Library">
+              <BigBtn
+                label="Save File"
+                shortcut="Ctrl+S"
+                icon={<Save className="w-5 h-5 text-[#4ADE80]" />}
+                onClick={onOpenSaveModal}
+              />
+              <BigBtn
+                label={`My Files${savedCount > 0 ? ` (${savedCount})` : ''}`}
+                shortcut="Ctrl+O"
+                icon={<FolderOpen className="w-5 h-5 text-[#FACC15]" />}
+                onClick={onOpenLibraryModal}
+              />
+            </Panel>
             <Panel title="Export Formats" last>
               <BigBtn
                 label="Export DXF"
@@ -2830,6 +2883,14 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
           className="px-2.5 h-[19px] text-[#94A3B8] hover:text-white hover:bg-[#303946] rounded-t-[2px] cursor-pointer"
         >
           Start
+        </button>
+        <button
+          type="button"
+          onClick={onOpenLibraryModal}
+          className="px-2.5 h-[19px] text-[#FDE047] hover:text-white hover:bg-[#303946] rounded-t-[2px] flex items-center gap-1 cursor-pointer"
+        >
+          <FolderOpen className="w-3 h-3" />
+          <span>My Files{savedCount > 0 ? ` (${savedCount})` : ''}</span>
         </button>
         <div className="px-2.5 h-[20px] bg-[#212830] text-[#E6EAF0] border border-b-0 border-[#424E60] rounded-t-[2px] flex items-center gap-2 font-medium relative top-[1px]">
           <span className="truncate max-w-[200px]">{fileTabLabel}</span>

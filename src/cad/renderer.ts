@@ -66,14 +66,14 @@ export function renderGrid(
   ctx.fillRect(0, 0, width, height);
 
   if (settings.showGrid) {
-    // Adaptive grid spacing (minimum 1mm) shared with SNAP so grid snap lands on visible grid intersections
-    const fixed = settings.fixedGridStep && settings.fixedGridStep >= 1 ? settings.fixedGridStep : 0;
+    // Adaptive grid spacing (minimum 0.5mm / 1/2 mm) shared with SNAP so grid snap lands on visible grid intersections
+    const fixed = settings.fixedGridStep && settings.fixedGridStep >= 0.5 ? settings.fixedGridStep : 0;
     const minor =
       fixed > 0 && fixed * vp.zoom >= 4
         ? fixed
-        : getAdaptiveGridStep(vp.zoom, fixed > 0 ? fixed : 1);
+        : getAdaptiveGridStep(vp.zoom, fixed > 0 ? fixed : 0.5);
 
-    const major = minor === 1 ? 5 : minor * 5;
+    const major = minor === 0.5 || minor === 1 ? 5 : minor * 5;
     const topLeft = screenToWorld({ x: 0, y: 0 }, vp);
     const botRight = screenToWorld({ x: width, y: height }, vp);
 

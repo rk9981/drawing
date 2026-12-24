@@ -18,7 +18,6 @@ import type {
   ToolId,
 } from './cad/types';
 import {
-  getActiveLocalUser,
   getUserDocStorageKey,
   hasLocalAccounts,
   logoutLocalAccount,
@@ -28,7 +27,16 @@ import { AuthModal, type AuthTab } from './components/AuthModal';
 import { CadCanvas, type CadCanvasHandle } from './components/CadCanvas';
 import { CommandBar, type CommandBarHandle } from './components/CommandBar';
 import { RightInspector, type InspectorTab } from './components/RightInspector';
+import { SaveDrawingModal, type ComputerSaveFormat } from './components/SaveDrawingModal';
+import { SavedLibraryModal } from './components/SavedLibraryModal';
 import { TopRibbon } from './components/TopRibbon';
+import {
+  countUserLibrary,
+  getActiveSavedLink,
+  sanitizeFileName,
+  setActiveSavedLink,
+  type SavedDrawing,
+} from './cad/library';
 
 const DIM_STYLE_KEY = 'draftline_cad_dimstyle_v1';
 
@@ -114,12 +122,12 @@ function loadDocumentForUser(user: LocalUser | null): CadDocument {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<LocalUser | null>(() => getActiveLocalUser());
+  // Always require explicit Login / Register on fresh open so the front auth card is always shown
+  // (all registered accounts, drafts, and saved folders remain safely preserved).
+  const [currentUser, setCurrentUser] = useState<LocalUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authTab, setAuthTab] = useState<AuthTab>(() => (hasLocalAccounts() ? 'login' : 'register'));
-  const [history, setHistory] = useState<HistoryState>(() =>
-    createHistory(loadDocumentForUser(getActiveLocalUser()))
-  );
+  const [history, setHistory] = useState<HistoryState>(() => createHistory(buildBlankTemplate()));
   const doc = history.present;
 
   const [activeTool, setActiveTool] = useState<ToolId>('select');
@@ -132,6 +140,12 @@ export default function App() {
   const [showInspector, setShowInspector] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('properties');
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [libraryModalOpen, setLibraryModalOpen] = useState(false);
+  const [currentSavedId, setCurrentSavedId] = useState<string | null>(null);
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [savedCount, setSavedCount] = useState(0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [prompt, setPrompt] = useState('Type a command');
   const [promptOptions, setPromptOptions] = useState<CommandOption[]>([]);
@@ -171,6 +185,41 @@ export default function App() {
   const addLog = useCallback((kind: CommandLogEntry['kind'], text: string) => {
     setCmdLog((prev) => [...prev.slice(-140), { id: createId('lg'), kind, text }]);
   }, []);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null);
+      toastTimerRef.current = null;
+    }, 3000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Load saved library counts whenever the active account changes
+  useEffect(() => {
+    if (!currentUser) {
+      setSavedCount(0);
+      return;
+    }
+    let cancelled = false;
+    countUserLibrary(currentUser.id)
+      .then((c) => {
+        if (!cancelled) setSavedCount(c.drawings);
+      })
+      .catch(() => {
+        if (!cancelled) setSavedCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
 
   // Unified settings updater: keep ORTHO and POLAR mutually exclusive like standard CAD drafting
   const updateSettings = useCallback((patch: Partial<DraftingSettings>) => {
@@ -275,6 +324,9 @@ export default function App() {
     (user: LocalUser, isNewAccount: boolean) => {
       setCurrentUser(user);
       const nextDoc = loadDocumentForUser(user);
+      const link = getActiveSavedLink(user.id);
+      setCurrentSavedId(link.drawingId);
+      setCurrentFolderId(link.folderId);
       setHistory(createHistory(nextDoc));
       setSelectedIds([]);
       setActiveTool('select');
@@ -294,6 +346,11 @@ export default function App() {
     setCurrentUser(null);
     setAuthTab(hasLocalAccounts() ? 'login' : 'register');
     setAuthModalOpen(false);
+    setSaveModalOpen(false);
+    setLibraryModalOpen(false);
+    setCurrentSavedId(null);
+    setCurrentFolderId(null);
+    setSavedCount(0);
     setSelectedIds([]);
     setActiveTool('select');
     addLog('info', 'Logged out. Please login to continue.');
@@ -562,22 +619,26 @@ export default function App() {
       if (!tpl) return;
       const nextDoc = tpl.build();
       setHistory(createHistory(nextDoc));
+      setCurrentSavedId(null);
+      if (currentUser) setActiveSavedLink(currentUser.id, { drawingId: null, folderId: currentFolderId });
       setSelectedIds([]);
       setActiveTool('select');
       addLog('info', `Opened template: ${tpl.title}`);
       window.setTimeout(() => canvasRef.current?.zoomExtents(), 50);
     },
-    [addLog]
+    [addLog, currentFolderId, currentUser]
   );
 
   const handleNewDrawing = useCallback(() => {
     const nextDoc = buildBlankTemplate();
     setHistory(createHistory(nextDoc));
+    setCurrentSavedId(null);
+    if (currentUser) setActiveSavedLink(currentUser.id, { drawingId: null, folderId: currentFolderId });
     setSelectedIds([]);
     setActiveTool('select');
     addLog('info', 'New blank drawing created.');
     window.setTimeout(() => canvasRef.current?.zoomExtents(), 50);
-  }, [addLog]);
+  }, [addLog, currentFolderId, currentUser]);
 
   const handleExportDXF = useCallback(() => {
     const safeName = doc.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase() || 'drawing';
@@ -620,6 +681,101 @@ export default function App() {
     addLog('info', `Saved ${safeName}.json`);
   }, [addLog, doc]);
 
+  const handleOpenSaveModal = useCallback(() => {
+    if (!currentUser) return;
+    setSaveModalOpen(true);
+  }, [currentUser]);
+
+  const handleOpenLibraryModal = useCallback(() => {
+    if (!currentUser) return;
+    setLibraryModalOpen(true);
+  }, [currentUser]);
+
+  const handleDrawingSaved = useCallback(
+    (record: SavedDrawing | null, savedName: string, computerFormat: ComputerSaveFormat | null) => {
+      const updatedDoc: CadDocument = { ...doc, name: savedName, updatedAt: Date.now() };
+      if (savedName !== doc.name) {
+        setHistory((prev) => pushHistory(prev, { ...prev.present, name: savedName, updatedAt: Date.now() }));
+      }
+      if (record) {
+        setCurrentSavedId(record.id);
+        setCurrentFolderId(record.folderId);
+        if (currentUser) {
+          countUserLibrary(currentUser.id)
+            .then((c) => setSavedCount(c.drawings))
+            .catch(() => undefined);
+        }
+      }
+
+      if (computerFormat) {
+        const safe = sanitizeFileName(savedName);
+        if (computerFormat === 'json') {
+          triggerDownload(JSON.stringify(updatedDoc, null, 2), `${safe}.json`, 'application/json');
+        } else if (computerFormat === 'dxf') {
+          triggerDownload(exportToDXF(updatedDoc), `${safe}.dxf`, 'application/dxf');
+        } else if (computerFormat === 'svg') {
+          triggerDownload(exportToSVG(updatedDoc, settings.paperLight), `${safe}.svg`, 'image/svg+xml;charset=utf-8');
+        } else if (computerFormat === 'pdf_a4') {
+          exportDocumentToPDF(updatedDoc, settings, { paperSize: 'a4', orientation: 'landscape' });
+        } else if (computerFormat === 'pdf_a3') {
+          exportDocumentToPDF(updatedDoc, settings, { paperSize: 'a3', orientation: 'landscape' });
+        } else if (computerFormat === 'png') {
+          const dataUrl = canvasRef.current?.exportPngDataUrl();
+          if (dataUrl) {
+            const a = document.createElement('a');
+            a.href = dataUrl;
+            a.download = `${safe}.png`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          }
+        }
+      }
+
+      const formatLabel = computerFormat ? computerFormat.replace('_', ' ').toUpperCase() : '';
+      if (record && computerFormat) {
+        const msg = `Saved "${savedName}" in Website + Downloaded ${formatLabel}`;
+        addLog('info', msg);
+        showToast(msg);
+      } else if (record) {
+        const msg = `Saved "${savedName}" in My Files`;
+        addLog('info', msg);
+        showToast(msg);
+      } else if (computerFormat) {
+        const msg = `Downloaded "${savedName}" (${formatLabel}) to Computer`;
+        addLog('info', msg);
+        showToast(msg);
+      }
+    },
+    [addLog, currentUser, doc, settings, showToast]
+  );
+
+  const handleOpenSavedDrawing = useCallback(
+    (drawing: SavedDrawing) => {
+      const cloned: CadDocument = JSON.parse(JSON.stringify(drawing.doc));
+      setHistory(createHistory(cloned));
+      setCurrentSavedId(drawing.id);
+      setCurrentFolderId(drawing.folderId);
+      if (currentUser) {
+        setActiveSavedLink(currentUser.id, { drawingId: drawing.id, folderId: drawing.folderId });
+      }
+      setSelectedIds([]);
+      setActiveTool('select');
+      const msg = `Opened "${drawing.name}" for editing`;
+      addLog('info', msg);
+      showToast(msg);
+      window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+    },
+    [addLog, currentUser, showToast]
+  );
+
+  const handleLibraryChange = useCallback(
+    (counts: { drawings: number; folders: number }) => {
+      setSavedCount(counts.drawings);
+    },
+    []
+  );
+
   const handleFileImport = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
@@ -636,6 +792,8 @@ export default function App() {
           nextDoc = parsed;
         }
         setHistory(createHistory(nextDoc));
+        setCurrentSavedId(null);
+        if (currentUser) setActiveSavedLink(currentUser.id, { drawingId: null, folderId: currentFolderId });
         setSelectedIds([]);
         setActiveTool('select');
         addLog('info', `Opened ${file.name} (${nextDoc.entities.length} objects)`);
@@ -644,7 +802,7 @@ export default function App() {
         addLog('error', `Could not open ${file.name}. Use a valid ASCII .dxf or .json file.`);
       }
     },
-    [addLog]
+    [addLog, currentFolderId, currentUser]
   );
 
   // Handle clickable command line bracket options ([Undo], [Close], [Dimensions], [Diameter], [Radius])
@@ -984,6 +1142,14 @@ export default function App() {
         handleOpenAuth('register');
         return;
       }
+      if (upper === 'SAVE' || upper === 'QSAVE') {
+        handleOpenSaveModal();
+        return;
+      }
+      if (upper === 'FILES' || upper === 'OPEN' || upper === 'LIBRARY') {
+        handleOpenLibraryModal();
+        return;
+      }
       if (upper === 'LOGOUT' || upper === 'SIGNOUT') {
         handleLogout();
         return;
@@ -1026,6 +1192,8 @@ export default function App() {
       handleLogout,
       handleNewDrawing,
       handleOpenAuth,
+      handleOpenLibraryModal,
+      handleOpenSaveModal,
       handlePaste,
       handleRedo,
       handleUndo,
@@ -1088,6 +1256,16 @@ export default function App() {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        setSaveModalOpen(true);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        setLibraryModalOpen(true);
+        return;
+      }
       if (inInput) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -1228,6 +1406,9 @@ export default function App() {
         currentUser={currentUser}
         onOpenAuth={handleOpenAuth}
         onLogout={handleLogout}
+        savedCount={isLocked ? 0 : savedCount}
+        onOpenSaveModal={isLocked ? lockedNoop : handleOpenSaveModal}
+        onOpenLibraryModal={isLocked ? lockedNoop : handleOpenLibraryModal}
       />
 
       {isLocked ? (
@@ -1310,6 +1491,36 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
       />
+
+      {currentUser && (
+        <>
+          <SaveDrawingModal
+            open={saveModalOpen}
+            ownerId={currentUser.id}
+            doc={doc}
+            currentSavedId={currentSavedId}
+            currentFolderId={currentFolderId}
+            onClose={() => setSaveModalOpen(false)}
+            onSaved={handleDrawingSaved}
+          />
+          <SavedLibraryModal
+            open={libraryModalOpen}
+            ownerId={currentUser.id}
+            currentSavedId={currentSavedId}
+            onClose={() => setLibraryModalOpen(false)}
+            onOpenDrawing={handleOpenSavedDrawing}
+            onRequestSaveCurrent={handleOpenSaveModal}
+            onImportFromComputer={handleImportClick}
+            onLibraryChange={handleLibraryChange}
+          />
+        </>
+      )}
+
+      {toastMsg && (
+        <div className="fixed bottom-12 right-4 z-[140] px-3.5 py-2 rounded-[3px] bg-[#16304A] border border-[#38BDF8] text-[#E6F4FF] text-[11.5px] font-medium shadow-2xl pointer-events-none">
+          {toastMsg}
+        </div>
+      )}
     </div>
   );
 }

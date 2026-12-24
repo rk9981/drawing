@@ -1269,7 +1269,7 @@ export function computeSnap(
   return best;
 }
 
-export function getAdaptiveGridStep(zoom: number, minStep = 1): number {
+export function getAdaptiveGridStep(zoom: number, minStep = 0.5): number {
   const minPx = 8;
   const rawWorldStep = minPx / Math.max(zoom, 0.001);
   const pow10 = Math.pow(10, Math.floor(Math.log10(rawWorldStep)));

@@ -578,9 +578,9 @@ export const CadCanvas = memo(
         const tolWorld = (isDimTool ? 16 : 12) / vpRef.current.zoom;
         const base = pointsRef.current.length > 0 ? pointsRef.current[pointsRef.current.length - 1] : null;
         const adaptiveGridStep =
-          curSettings.fixedGridStep && curSettings.fixedGridStep >= 1
+          curSettings.fixedGridStep && curSettings.fixedGridStep >= 0.5
             ? curSettings.fixedGridStep
-            : getAdaptiveGridStep(vpRef.current.zoom, 1);
+            : getAdaptiveGridStep(vpRef.current.zoom, 0.5);
 
         // 1. OSNAP (endpoint, midpoint, center, quadrant, intersection, perpendicular) takes top priority.
         // Always enable OSNAP during dimensioning so clicking a line edge/corner snaps cleanly even if OSNAP toggle is off.

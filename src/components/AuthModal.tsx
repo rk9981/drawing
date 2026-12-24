@@ -92,8 +92,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   return (
     <div
       className={`${
-        inline ? 'absolute inset-0 overflow-y-auto' : 'fixed top-[32px] left-0 right-0 bottom-0'
-      } z-50 flex items-center justify-center p-4 select-none ${
+        inline ? 'absolute inset-0 overflow-y-auto flex-col py-3 px-4' : 'fixed top-[32px] left-0 right-0 bottom-0 p-4'
+      } z-50 flex items-center justify-center select-none ${
         required
           ? 'bg-[#141920]'
           : 'bg-black/60 backdrop-blur-[2px]'
@@ -113,7 +113,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           }}
         />
       )}
-      <div className="relative w-full max-w-[400px] bg-[#222831] border border-[#475569] rounded-[4px] shadow-2xl overflow-hidden text-[#E6EAF0]">
+      <div
+        className={`relative w-full max-w-[440px] bg-[#222831] rounded-[4px] shadow-2xl overflow-hidden text-[#E6EAF0] ${
+          required ? 'border-2 border-[#0EA5E9]/70 shadow-[0_0_40px_rgba(14,165,233,0.18)]' : 'border border-[#475569]'
+        } ${inline ? 'my-auto shrink-0' : ''}`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 bg-[#1B2129] border-b border-[#334155]">
           <div className="flex items-center gap-2.5">
