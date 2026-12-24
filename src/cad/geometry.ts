@@ -1269,15 +1269,17 @@ export function computeSnap(
   return best;
 }
 
-export function getAdaptiveGridStep(zoom: number): number {
-  const minPx = 16;
+export function getAdaptiveGridStep(zoom: number, minStep = 1): number {
+  const minPx = 8;
   const rawWorldStep = minPx / Math.max(zoom, 0.001);
   const pow10 = Math.pow(10, Math.floor(Math.log10(rawWorldStep)));
   const norm = rawWorldStep / pow10;
-  if (norm > 5) return 10 * pow10;
-  if (norm > 2) return 5 * pow10;
-  if (norm > 1) return 2 * pow10;
-  return pow10;
+  let step: number;
+  if (norm > 5) step = 10 * pow10;
+  else if (norm > 2) step = 5 * pow10;
+  else if (norm > 1) step = 2 * pow10;
+  else step = pow10;
+  return Math.max(minStep, step);
 }
 
 export function applyOrthoOrPolar(

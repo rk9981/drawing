@@ -371,6 +371,7 @@ export interface DraftingSettings {
   hatchSpacing: number;
   hatchDashStyle: HatchDashStyle;
   activeLineType: LineType;
+  fixedGridStep?: number; // undefined/0 => Auto (min 1mm), else exact step (1, 2, 5, 10)
 }
 
 export interface BoundingBox {

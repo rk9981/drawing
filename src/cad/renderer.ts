@@ -66,10 +66,14 @@ export function renderGrid(
   ctx.fillRect(0, 0, width, height);
 
   if (settings.showGrid) {
-    // Adaptive grid spacing shared with SNAP so grid snap always lands on visible grid intersections
-    const minor = getAdaptiveGridStep(vp.zoom);
+    // Adaptive grid spacing (minimum 1mm) shared with SNAP so grid snap lands on visible grid intersections
+    const fixed = settings.fixedGridStep && settings.fixedGridStep >= 1 ? settings.fixedGridStep : 0;
+    const minor =
+      fixed > 0 && fixed * vp.zoom >= 4
+        ? fixed
+        : getAdaptiveGridStep(vp.zoom, fixed > 0 ? fixed : 1);
 
-    const major = minor * 5;
+    const major = minor === 1 ? 5 : minor * 5;
     const topLeft = screenToWorld({ x: 0, y: 0 }, vp);
     const botRight = screenToWorld({ x: width, y: height }, vp);
 
@@ -78,7 +82,12 @@ export function renderGrid(
     const startY = Math.floor(botRight.y / minor) * minor;
     const endY = Math.ceil(topLeft.y / minor) * minor;
 
-    const minorColor = settings.paperLight ? 'rgba(148, 163, 184, 0.24)' : 'rgba(148, 163, 184, 0.09)';
+    const pxGap = minor * vp.zoom;
+    const minorAlphaLight = pxGap < 7 ? 0.14 : 0.24;
+    const minorAlphaDark = pxGap < 7 ? 0.055 : 0.09;
+    const minorColor = settings.paperLight
+      ? `rgba(148, 163, 184, ${minorAlphaLight})`
+      : `rgba(148, 163, 184, ${minorAlphaDark})`;
     const majorColor = settings.paperLight ? 'rgba(100, 116, 139, 0.36)' : 'rgba(148, 163, 184, 0.19)';
 
     // Minor grid lines

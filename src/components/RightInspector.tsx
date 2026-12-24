@@ -220,6 +220,29 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                       onChange={(n) => onUpdateSettings({ arraySpacingY: n })}
                     />
                   </div>
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-[#8E99A8] font-medium">Grid &amp; Snap Step (min 1{doc.unit})</span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {([0, 1, 2, 5, 10] as const).map((stepVal) => {
+                        const cur = settings.fixedGridStep ?? 0;
+                        const active = cur === stepVal;
+                        return (
+                          <button
+                            key={stepVal}
+                            type="button"
+                            onClick={() => onUpdateSettings({ fixedGridStep: stepVal > 0 ? stepVal : undefined })}
+                            className={`py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
+                              active
+                                ? 'bg-[#2563EB] border-[#60A5FA] text-white font-semibold'
+                                : 'bg-[#16191E] hover:bg-[#243040] border-[#303744] text-[#CBD5E1]'
+                            }`}
+                          >
+                            {stepVal === 0 ? 'Auto' : `${stepVal}${doc.unit}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="flex flex-col gap-0.5">
                       <span className="text-[10px] text-[#8E99A8] font-medium">Hatch Pattern</span>

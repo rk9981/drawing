@@ -247,6 +247,21 @@ export const CommandBar = memo(
             title="Snap mode (F9)"
             onClick={() => onUpdateSettings({ gridSnap: !settings.gridSnap })}
           />
+          <select
+            value={settings.fixedGridStep ?? 0}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              onUpdateSettings({ fixedGridStep: v > 0 ? v : undefined });
+            }}
+            title="Grid & Snap spacing (minimum 1mm)"
+            className="h-[19px] px-1 bg-[#1B2129] border border-[#455061] rounded-[2px] text-[9.5px] font-mono text-[#E2E8F0] focus:outline-none focus:border-[#38BDF8] cursor-pointer"
+          >
+            <option value={0}>Auto (1mm+)</option>
+            <option value={1}>1{unit}</option>
+            <option value={2}>2{unit}</option>
+            <option value={5}>5{unit}</option>
+            <option value={10}>10{unit}</option>
+          </select>
           <StatusToggle
             active={settings.dynamicInput}
             label="DYN"
