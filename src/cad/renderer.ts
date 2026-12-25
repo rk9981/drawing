@@ -790,8 +790,8 @@ export function renderEntity(
       const arrowSize = (ds?.arrowSize ?? 11) * overallScale;
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
-      const precision = ds?.precision ?? 2;
-      const showUnit = ds?.showUnit ?? true;
+      const precision = ds?.precision ?? 0;
+      const showUnit = ds?.showUnit ?? false;
       const showBox = ds?.showBox ?? false;
       const extOffset = (ds?.extOffset ?? 2) * overallScale;
       const extExtend = (ds?.extExtend ?? 5) * overallScale;
@@ -803,7 +803,10 @@ export function renderEntity(
         : selected
           ? Math.max(1.8, (ds?.dimLineWeight ?? 1.2) + 0.6)
           : (ds?.dimLineWeight ?? 1.2);
-      const scaleFactor = ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0 ? ds.scaleFactor : 1;
+      const scaleFactor =
+        ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
+          ? ds.scaleFactor
+          : 1000 / 23;
       const decSep = ds?.decimalSeparator ?? '.';
       const suppressZeros = ds?.suppressTrailingZeros !== false;
       const prefix = ds?.prefix ?? '';
@@ -979,8 +982,12 @@ export function renderEntity(
       const dimTextColor = selected ? '#38BDF8' : adaptRadCol(ds?.textColor || rawRadCol);
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
-      const precision = ds?.precision ?? 2;
-      const showUnit = ds?.showUnit ?? true;
+      const precision = ds?.precision ?? 0;
+      const showUnit = ds?.showUnit ?? false;
+      const radScaleFactor =
+        ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
+          ? ds.scaleFactor
+          : 1000 / 23;
       const arrowSize = (ds?.arrowSize ?? 11) * radPrintScale;
 
       const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
@@ -1023,8 +1030,8 @@ export function renderEntity(
 
       const unitSuffix = showUnit && unitLabel ? ` ${unitLabel}` : '';
       const label = entity.isDiameter
-        ? `Ø${formatNumber(entity.r * 2, precision)}${unitSuffix}`
-        : `R${formatNumber(entity.r, precision)}${unitSuffix}`;
+        ? `Ø${formatNumber(entity.r * 2 * radScaleFactor, precision)}${unitSuffix}`
+        : `R${formatNumber(entity.r * radScaleFactor, precision)}${unitSuffix}`;
       const baseRadFont = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
       const fontPx = printMode ? Math.max(14, Math.min(140, baseRadFont * radPrintScale)) : baseRadFont;
       const labelPos = {
@@ -1585,14 +1592,21 @@ export function renderPreview(
       drawArrow(d1, dirA + Math.PI);
       drawArrow(d2, dirA);
 
-      // Length badge centered on live dimension line (honors Dimension Setup font/size/precision/color)
+      // Length badge centered on live dimension line (honors Dimension Setup scale/font/size/precision/color)
       const ds = settings.dimStyle;
+      const liveScale =
+        ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
+          ? ds.scaleFactor
+          : 1000 / 23;
+      const livePrec = ds?.precision ?? 0;
       const lenText =
         preview.dynamicLength !== undefined && preview.dynamicLength !== ''
-          ? `${preview.dynamicLength} ${doc.unit}`
-          : ds?.showUnit === false
-            ? `${formatNumber(lenW, ds.precision)}`
-            : `${formatNumber(lenW, ds?.precision ?? 2)} ${doc.unit}`;
+          ? ds?.showUnit
+            ? `${preview.dynamicLength} ${doc.unit}`
+            : `${preview.dynamicLength}`
+          : ds?.showUnit
+            ? `${formatNumber(lenW * liveScale, livePrec)} ${doc.unit}`
+            : `${formatNumber(lenW * liveScale, livePrec)}`;
       const mid = { x: (d1.x + d2.x) / 2, y: (d1.y + d2.y) / 2 };
       const liveFontPx = ds ? Math.max(8, Math.min(48, ds.fontSizePx)) : 11;
       const liveFontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
@@ -1993,33 +2007,41 @@ export function renderPreview(
       const wVal = Math.abs(cur.x - base.x);
       const hVal = Math.abs(cur.y - base.y);
 
+      const dimDs = settings.dimStyle;
+      const dynScale =
+        dimDs?.scaleFactor && Number.isFinite(dimDs.scaleFactor) && dimDs.scaleFactor > 0
+          ? dimDs.scaleFactor
+          : 1000 / 23;
+      const dynPrec = dimDs?.precision ?? 0;
+      const fmtDyn = (rawVal: number) => formatNumber(rawVal * dynScale, dynPrec);
+
       if (preview.tool === 'rect' || preview.tool === 'hatch') {
-        const fW = preview.dynamicLength ? preview.dynamicLength : formatNumber(wVal, 2);
-        const fH = preview.dynamicAngle ? preview.dynamicAngle : formatNumber(hVal, 2);
+        const fW = preview.dynamicLength ? preview.dynamicLength : fmtDyn(wVal);
+        const fH = preview.dynamicAngle ? preview.dynamicAngle : fmtDyn(hVal);
         const w0 = drawBox(bxBase, byBase, 'Corner:', false);
         const w1 = drawBox(bxBase + w0 + 4, byBase, fW, preview.dynamicField === 'length');
         drawBox(bxBase + w0 + w1 + 8, byBase, fH, preview.dynamicField === 'angle');
       } else if (preview.tool === 'circle') {
         const isDia = preview.circleMode === 'diameter';
-        const val = preview.dynamicLength ? preview.dynamicLength : formatNumber(isDia ? d * 2 : d, 2);
+        const val = preview.dynamicLength ? preview.dynamicLength : fmtDyn(isDia ? d * 2 : d);
         const w0 = drawBox(bxBase, byBase, isDia ? 'Diameter:' : 'Radius:', false);
         drawBox(bxBase + w0 + 4, byBase, val, true);
       } else if (preview.tool === 'line' || preview.tool === 'polyline') {
-        const lPart = preview.dynamicLength ? preview.dynamicLength : formatNumber(d, 2);
+        const lPart = preview.dynamicLength ? preview.dynamicLength : fmtDyn(d);
         const aPart = preview.dynamicAngle ? `${preview.dynamicAngle}°` : `${formatNumber(aDeg, 1)}°`;
         const w0 = drawBox(bxBase, byBase, 'Next:', false);
         const w1 = drawBox(bxBase + w0 + 4, byBase, lPart, preview.dynamicField === 'length');
         drawBox(bxBase + w0 + w1 + 8, byBase, aPart, preview.dynamicField === 'angle');
       } else if (preview.tool === 'polygon') {
-        drawBox(bxBase, byBase, `Radius: ${formatNumber(d, 2)}`, true);
+        drawBox(bxBase, byBase, `Radius: ${fmtDyn(d)}`, true);
       } else if (preview.tool === 'ellipse') {
-        drawBox(bxBase, byBase, `${formatNumber(wVal, 2)} × ${formatNumber(hVal, 2)}`, false);
+        drawBox(bxBase, byBase, `${fmtDyn(wVal)} × ${fmtDyn(hVal)}`, false);
       } else if (preview.tool === 'rotate') {
         drawBox(bxBase, byBase, `Angle: ${preview.dynamicLength || formatNumber(aDeg, 1)}°`, true);
       } else if (preview.tool === 'scale') {
         drawBox(bxBase, byBase, `Scale: ${preview.dynamicLength || '1.0'}`, true);
       } else {
-        drawBox(bxBase, byBase, `${formatNumber(d, 2)} ${doc.unit}  ∠ ${formatNumber(aDeg, 1)}°`, false);
+        drawBox(bxBase, byBase, `${fmtDyn(d)}  ∠ ${formatNumber(aDeg, 1)}°`, false);
       }
     }
     ctx.restore();

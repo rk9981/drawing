@@ -363,7 +363,7 @@ export function buildBlankTemplate(): CadDocument {
   return {
     id: createId('doc'),
     name: 'Untitled Drawing',
-    unit: 'cm',
+    unit: 'mm',
     gridSpacing: 0.01,
     snapSpacing: 0.01,
     layers,

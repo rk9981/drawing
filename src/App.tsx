@@ -39,14 +39,14 @@ import {
   type SavedDrawing,
 } from './cad/library';
 
-const DIM_STYLE_KEY = 'draftline_cad_dimstyle_v3';
+const DIM_STYLE_KEY = 'draftline_cad_dimstyle_v5';
 
 const DEFAULT_DIM_STYLE: DraftingSettings['dimStyle'] = {
   fontFamily: 'IBM Plex Mono',
   fontSizePx: 13,
   fontWeight: 'bold',
-  precision: 2,
-  showUnit: true,
+  precision: 0,
+  showUnit: false,
   arrowStyle: 'arrow',
   arrowSize: 11,
   textColor: '',
@@ -55,6 +55,7 @@ const DEFAULT_DIM_STYLE: DraftingSettings['dimStyle'] = {
   showBox: false,
   extOffset: 2,
   extExtend: 5,
+  scaleFactor: 1000 / 23,
 };
 
 function loadSavedDimStyle(): DraftingSettings['dimStyle'] {

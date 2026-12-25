@@ -755,6 +755,11 @@ export const CadCanvas = memo(
       const lenStr = dynLengthRef.current.trim();
       const angStr = dynAngleRef.current.trim();
       const tool = toolRef.current;
+      const ds = settingsRef.current.dimStyle;
+      const dynScale =
+        ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
+          ? ds.scaleFactor
+          : 1000 / 23;
 
       // For Rectangle Dynamic Input: field 1 = Width, field 2 = Height (respects mouse quadrant!)
       if (tool === 'rect' || tool === 'hatch') {
@@ -762,11 +767,11 @@ export const CadCanvas = memo(
         const signY = fallbackCursor.y >= base.y ? 1 : -1;
         const useW =
           lenStr !== '' && Number.isFinite(Number(lenStr)) && Number(lenStr) > 0
-            ? Number(lenStr)
+            ? Number(lenStr) / dynScale
             : Math.abs(fallbackCursor.x - base.x);
         const useH =
           angStr !== '' && Number.isFinite(Number(angStr)) && Number(angStr) > 0
-            ? Number(angStr)
+            ? Number(angStr) / dynScale
             : Math.abs(fallbackCursor.y - base.y);
         if (lenStr === '' && angStr === '') return fallbackCursor;
         return { x: base.x + signX * useW, y: base.y + signY * useH };
@@ -775,7 +780,10 @@ export const CadCanvas = memo(
       const fallbackLen = Math.hypot(fallbackCursor.x - base.x, fallbackCursor.y - base.y);
       const fallbackAng = Math.atan2(fallbackCursor.y - base.y, fallbackCursor.x - base.x);
 
-      const useLen = lenStr !== '' && Number.isFinite(Number(lenStr)) && Number(lenStr) > 0 ? Number(lenStr) : fallbackLen;
+      const useLen =
+        lenStr !== '' && Number.isFinite(Number(lenStr)) && Number(lenStr) > 0
+          ? Number(lenStr) / dynScale
+          : fallbackLen;
       const useAng =
         angStr !== '' && Number.isFinite(Number(angStr)) ? (Number(angStr) * Math.PI) / 180 : fallbackAng;
 
@@ -1122,9 +1130,14 @@ export const CadCanvas = memo(
               const autoDim = createAutoDimensionForLine(p1, finalPt);
               const nextEntities = autoDim ? [...curDoc.entities, line, autoDim] : [...curDoc.entities, line];
               const ltSuffix = lt !== 'continuous' ? ` (${lt})` : '';
+              const dsLog = settingsRef.current.dimStyle;
+              const logScale =
+                dsLog?.scaleFactor && Number.isFinite(dsLog.scaleFactor) && dsLog.scaleFactor > 0
+                  ? dsLog.scaleFactor
+                  : 1000 / 23;
               onCommitEntities(
                 nextEntities,
-                `Line${ltSuffix} ${formatNumber(len, 2)} ${curDoc.unit}`
+                `Line${ltSuffix} ${formatNumber(len * logScale, dsLog?.precision ?? 0)} mm`
               );
               focusViewIfTiny((p1.x + finalPt.x) / 2, (p1.y + finalPt.y) / 2, len);
               // Chain continuously for multi-segment LINE drawing
@@ -1954,18 +1967,25 @@ export const CadCanvas = memo(
         const tool = toolRef.current;
         const pts = pointsRef.current;
         const curDoc = docRef.current;
+        const dsFeed = settingsRef.current.dimStyle;
+        const feedScale =
+          dsFeed?.scaleFactor && Number.isFinite(dsFeed.scaleFactor) && dsFeed.scaleFactor > 0
+            ? dsFeed.scaleFactor
+            : 1000 / 23;
+        const feedPrec = dsFeed?.precision ?? 0;
         if (tool === 'line' && pts.length >= 1 && num > 0) {
           const base = pts[pts.length - 1];
           const cur = cursorWorldRef.current;
           const ang = Math.hypot(cur.x - base.x, cur.y - base.y) > 1e-4 ? Math.atan2(cur.y - base.y, cur.x - base.x) : 0;
-          const p2 = { x: base.x + num * Math.cos(ang), y: base.y + num * Math.sin(ang) };
+          const worldLen = num / feedScale;
+          const p2 = { x: base.x + worldLen * Math.cos(ang), y: base.y + worldLen * Math.sin(ang) };
           handlePointAction(p2, false);
           return true;
         }
         if (tool === 'circle' && pts.length === 1 && num > 0) {
           const c = pts[0];
           const isDia = circleModeRef.current === 'diameter';
-          const r = isDia ? num / 2 : num;
+          const r = (isDia ? num / 2 : num) / feedScale;
           const circle: CadEntity = {
             id: createId('ci'),
             layerId: curDoc.activeLayerId,
@@ -1977,7 +1997,7 @@ export const CadCanvas = memo(
           const dim = createAutoDimensionForCircle(c.x, c.y, r, isDia);
           onCommitEntities(
             dim ? [...curDoc.entities, circle, dim] : [...curDoc.entities, circle],
-            `Circle ${isDia ? `Ø${formatNumber(r * 2)}` : `R${formatNumber(r)}`} ${curDoc.unit}`
+            `Circle ${isDia ? `Ø${formatNumber(r * 2 * feedScale, feedPrec)}` : `R${formatNumber(r * feedScale, feedPrec)}`} mm`
           );
           focusViewIfTiny(c.x, c.y, r * 2);
           pointsRef.current = [];

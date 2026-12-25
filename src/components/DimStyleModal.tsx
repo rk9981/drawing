@@ -34,7 +34,7 @@ const STYLE_PRESETS: Array<{ id: string; label: string; desc: string; patch: Par
       textVertical: 'centered',
       textAlignment: 'aligned',
       showBox: false,
-      showUnit: true,
+      showUnit: false,
       extOffset: 2,
       extExtend: 5,
       dimLineWeight: 1.2,
@@ -159,8 +159,8 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
       fontFamily: 'IBM Plex Mono',
       fontSizePx: 13,
       fontWeight: 'bold',
-      precision: 2,
-      showUnit: true,
+      precision: 0,
+      showUnit: false,
       arrowStyle: 'arrow',
       arrowSize: 11,
       textColor: '',
@@ -181,7 +181,7 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
       suffix: '',
       decimalSeparator: '.',
       suppressTrailingZeros: true,
-      scaleFactor: 1,
+      scaleFactor: 1000 / 23,
       overallScale: 1,
     });
   };
