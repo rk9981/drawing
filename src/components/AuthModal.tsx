@@ -105,11 +105,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       {required && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-[0.14]"
+          className="pointer-events-none absolute inset-0"
           style={{
             backgroundImage:
-              'linear-gradient(to right, #38BDF8 1px, transparent 1px), linear-gradient(to bottom, #38BDF8 1px, transparent 1px)',
-            backgroundSize: '36px 36px',
+              'linear-gradient(to right, rgba(56,189,248,0.16) 1px, transparent 1px), linear-gradient(to bottom, rgba(56,189,248,0.16) 1px, transparent 1px), linear-gradient(to right, rgba(56,189,248,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(56,189,248,0.06) 1px, transparent 1px)',
+            backgroundSize: '10px 10px, 10px 10px, 2px 2px, 2px 2px',
           }}
         />
       )}

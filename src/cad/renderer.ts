@@ -66,14 +66,23 @@ export function renderGrid(
   ctx.fillRect(0, 0, width, height);
 
   if (settings.showGrid) {
-    // Adaptive grid spacing (minimum 0.5mm / 1/2 mm) shared with SNAP so grid snap lands on visible grid intersections
-    const fixed = settings.fixedGridStep && settings.fixedGridStep >= 0.5 ? settings.fixedGridStep : 0;
+    // Adaptive ultra-fine grid spacing (minimum 0.01mm) shared with SNAP so grid snap lands on visible intersections
+    const fixed = settings.fixedGridStep && settings.fixedGridStep >= 0.01 ? settings.fixedGridStep : 0;
     const minor =
-      fixed > 0 && fixed * vp.zoom >= 4
+      fixed > 0 && fixed * vp.zoom >= 3
         ? fixed
-        : getAdaptiveGridStep(vp.zoom, fixed > 0 ? fixed : 0.5);
+        : getAdaptiveGridStep(vp.zoom, fixed > 0 ? fixed : 0.01);
 
-    const major = minor === 0.5 || minor === 1 ? 5 : minor * 5;
+    const major =
+      minor <= 0.01
+        ? 0.1
+        : minor <= 0.05
+          ? 0.5
+          : minor <= 0.1 || minor === 0.25
+            ? 1
+            : minor === 0.5 || minor === 1
+              ? 5
+              : minor * 5;
     const topLeft = screenToWorld({ x: 0, y: 0 }, vp);
     const botRight = screenToWorld({ x: width, y: height }, vp);
 
@@ -83,8 +92,8 @@ export function renderGrid(
     const endY = Math.ceil(topLeft.y / minor) * minor;
 
     const pxGap = minor * vp.zoom;
-    const minorAlphaLight = pxGap < 7 ? 0.14 : 0.24;
-    const minorAlphaDark = pxGap < 7 ? 0.055 : 0.09;
+    const minorAlphaLight = pxGap < 4.5 ? 0.1 : pxGap < 7 ? 0.14 : 0.24;
+    const minorAlphaDark = pxGap < 4.5 ? 0.04 : pxGap < 7 ? 0.055 : 0.09;
     const minorColor = settings.paperLight
       ? `rgba(148, 163, 184, ${minorAlphaLight})`
       : `rgba(148, 163, 184, ${minorAlphaDark})`;
@@ -1164,9 +1173,13 @@ export function renderSnapMarker(ctx: CanvasRenderingContext2D, snap: SnapResult
   ctx.lineWidth = 2;
 
   switch (snap.type) {
-    case 'endpoint':
-      ctx.strokeRect(s.x - r, s.y - r, r * 2, r * 2);
+    case 'endpoint': {
+      // Exact 1/4mm (0.25mm) world-sized square (clamped 3px..24px so it stays sharp at every zoom)
+      const epHalf = Math.max(1.5, Math.min(12, (0.25 * vp.zoom) / 2));
+      ctx.lineWidth = epHalf < 3.5 ? 1.25 : 1.75;
+      ctx.strokeRect(s.x - epHalf, s.y - epHalf, epHalf * 2, epHalf * 2);
       break;
+    }
     case 'midpoint':
       ctx.beginPath();
       ctx.moveTo(s.x, s.y - r - 1);

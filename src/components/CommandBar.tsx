@@ -253,10 +253,14 @@ export const CommandBar = memo(
               const v = Number(e.target.value);
               onUpdateSettings({ fixedGridStep: v > 0 ? v : undefined });
             }}
-            title="Grid & Snap spacing (minimum 0.5mm / 1/2 mm)"
+            title="Grid & Snap spacing (ultra-fine minimum 0.01mm)"
             className="h-[19px] px-1 bg-[#1B2129] border border-[#455061] rounded-[2px] text-[9.5px] font-mono text-[#E2E8F0] focus:outline-none focus:border-[#38BDF8] cursor-pointer"
           >
-            <option value={0}>Auto (0.5mm+)</option>
+            <option value={0}>Auto (0.01mm+)</option>
+            <option value={0.01}>0.01{unit}</option>
+            <option value={0.05}>0.05{unit}</option>
+            <option value={0.1}>0.1{unit}</option>
+            <option value={0.25}>0.25{unit} (¼)</option>
             <option value={0.5}>0.5{unit} (½)</option>
             <option value={1}>1{unit}</option>
             <option value={2}>2{unit}</option>

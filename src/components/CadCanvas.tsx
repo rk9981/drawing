@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { Hand, Trash2, X } from 'lucide-react';
 import { instantiateBlock } from '../cad/blocks';
 import {
   applyGripDrag,
@@ -203,6 +203,18 @@ export const CadCanvas = memo(
     const textInputRef = useRef<HTMLInputElement>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [isPanningUi, setIsPanningUi] = useState(false);
+    const panLockRef = useRef(false);
+    const [panLockUi, setPanLockUi] = useState(false);
+    const edgePanRafRef = useRef<number | null>(null);
+
+    const stopEdgeAutoPan = useCallback(() => {
+      if (edgePanRafRef.current !== null) {
+        window.cancelAnimationFrame(edgePanRafRef.current);
+        edgePanRafRef.current = null;
+      }
+    }, []);
+
+    useEffect(() => () => stopEdgeAutoPan(), [stopEdgeAutoPan]);
 
     // Ensure the floating Text editor always grabs focus cleanly after pointerdown
     useEffect(() => {
@@ -578,9 +590,9 @@ export const CadCanvas = memo(
         const tolWorld = (isDimTool ? 16 : 12) / vpRef.current.zoom;
         const base = pointsRef.current.length > 0 ? pointsRef.current[pointsRef.current.length - 1] : null;
         const adaptiveGridStep =
-          curSettings.fixedGridStep && curSettings.fixedGridStep >= 0.5
+          curSettings.fixedGridStep && curSettings.fixedGridStep >= 0.01
             ? curSettings.fixedGridStep
-            : getAdaptiveGridStep(vpRef.current.zoom, 0.5);
+            : getAdaptiveGridStep(vpRef.current.zoom, 0.01);
 
         // 1. OSNAP (endpoint, midpoint, center, quadrant, intersection, perpendicular) takes top priority.
         // Always enable OSNAP during dimensioning so clicking a line edge/corner snaps cleanly even if OSNAP toggle is off.
@@ -730,20 +742,8 @@ export const CadCanvas = memo(
       };
     }, [getDimLayerId]);
 
-    // Focus helper for tiny shapes placed on large architectural templates (e.g. 10 cm on 1000 cm plan)
-
-    const focusViewIfTiny = useCallback((cx: number, cy: number, worldSpan: number) => {
-      const screenSpan = worldSpan * vpRef.current.zoom;
-      if (screenSpan >= 42 || worldSpan <= 0) return;
-      const { w, h } = sizeRef.current;
-      const targetPx = Math.min(w, h) * 0.34;
-      const nextZoom = Math.max(0.05, Math.min(80, targetPx / worldSpan));
-      setVp({
-        zoom: nextZoom,
-        offsetX: w / 2 - cx * nextZoom,
-        offsetY: h / 2 + cy * nextZoom,
-      });
-    }, []);
+    // Keep viewport zoom strictly under user control (never auto-zoom when finishing short lines/shapes)
+    const focusViewIfTiny = useCallback((_cx: number, _cy: number, _worldSpan: number) => {}, []);
 
     const clearDynamicInput = useCallback(() => {
       dynLengthRef.current = '';
@@ -2054,6 +2054,14 @@ export const CadCanvas = memo(
 
         if (e.key === 'Escape') {
           setContextMenu(null);
+          if (panLockRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            panLockRef.current = false;
+            setPanLockUi(false);
+            scheduleRender();
+            return;
+          }
         }
 
         if (e.code === 'Space') {
@@ -2184,9 +2192,13 @@ export const CadCanvas = memo(
         setContextMenu(null);
       }
 
-      // Middle click, Space + Left click, or Pan tool -> Pan viewport
-      if (e.button === 1 || (e.button === 0 && (spaceDownRef.current || toolRef.current === 'pan'))) {
+      // Middle click, Space + Left click, Pan tool, or mid-draw Pan toggle -> Pan viewport
+      if (
+        e.button === 1 ||
+        (e.button === 0 && (spaceDownRef.current || toolRef.current === 'pan' || panLockRef.current))
+      ) {
         e.preventDefault();
+        stopEdgeAutoPan();
         isPanningRef.current = true;
         setIsPanningUi(true);
         panStartRef.current = {
@@ -2199,6 +2211,19 @@ export const CadCanvas = memo(
       }
 
       if (e.button !== 0) return;
+
+      // On the 2nd click of a left double-click while drawing Line/Polyline/Spline/Area, finish cleanly (no zoom, no stray micro-segment)
+      const activeT = toolRef.current;
+      if (
+        e.detail >= 2 &&
+        (activeT === 'line' || activeT === 'polyline' || activeT === 'spline' || activeT === 'measure_area')
+      ) {
+        e.preventDefault();
+        if (pointsRef.current.length >= 1) {
+          finishActive(false);
+        }
+        return;
+      }
 
       const rawWorld = screenToWorld(pos, vpRef.current);
 
@@ -2320,11 +2345,13 @@ export const CadCanvas = memo(
       if (isPanningRef.current) {
         const dx = e.clientX - panStartRef.current.sx;
         const dy = e.clientY - panStartRef.current.sy;
-        setVp((prev) => ({
-          ...prev,
+        const nextVp = {
+          ...vpRef.current,
           offsetX: panStartRef.current.ox + dx,
           offsetY: panStartRef.current.oy + dy,
-        }));
+        };
+        vpRef.current = nextVp;
+        setVp(nextVp);
         return;
       }
 
@@ -2345,6 +2372,50 @@ export const CadCanvas = memo(
       }
 
       refreshPreview(rawWorld);
+
+      // Gentle auto-pan when actively drawing near canvas edges (for 2x-3x oversized drawings)
+      const w = sizeRef.current.w;
+      const h = sizeRef.current.h;
+      const edgeZone = 26;
+      const nearEdge =
+        pointsRef.current.length > 0 &&
+        !panLockRef.current &&
+        w > 120 &&
+        h > 120 &&
+        (pos.x < edgeZone || pos.x > w - edgeZone || pos.y < edgeZone || pos.y > h - edgeZone);
+      if (nearEdge && edgePanRafRef.current === null) {
+        const tick = () => {
+          const cur = cursorScreenRef.current;
+          const cw = sizeRef.current.w;
+          const ch = sizeRef.current.h;
+          if (!insideRef.current || isPanningRef.current || panLockRef.current || pointsRef.current.length === 0) {
+            edgePanRafRef.current = null;
+            return;
+          }
+          let vx = 0;
+          let vy = 0;
+          if (cur.x < edgeZone) vx = ((edgeZone - cur.x) / edgeZone) * 11;
+          else if (cur.x > cw - edgeZone) vx = -((cur.x - (cw - edgeZone)) / edgeZone) * 11;
+          if (cur.y < edgeZone) vy = ((edgeZone - cur.y) / edgeZone) * 11;
+          else if (cur.y > ch - edgeZone) vy = -((cur.y - (ch - edgeZone)) / edgeZone) * 11;
+          if (vx === 0 && vy === 0) {
+            edgePanRafRef.current = null;
+            return;
+          }
+          const nextVp = {
+            ...vpRef.current,
+            offsetX: vpRef.current.offsetX + vx,
+            offsetY: vpRef.current.offsetY + vy,
+          };
+          vpRef.current = nextVp;
+          setVp(nextVp);
+          refreshPreviewRef.current(screenToWorld(cur, nextVp));
+          edgePanRafRef.current = window.requestAnimationFrame(tick);
+        };
+        edgePanRafRef.current = window.requestAnimationFrame(tick);
+      } else if (!nearEdge) {
+        stopEdgeAutoPan();
+      }
     };
 
     const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -2438,26 +2509,33 @@ export const CadCanvas = memo(
       const pos = getLocalPos(e);
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       setVp((prev) => {
-        const nextZoom = Math.max(0.02, Math.min(80, prev.zoom * factor));
+        const nextZoom = Math.max(0.005, Math.min(500, prev.zoom * factor));
         const worldAtCursor = screenToWorld(pos, prev);
-        return {
+        const next = {
           zoom: nextZoom,
           offsetX: pos.x - worldAtCursor.x * nextZoom,
           offsetY: pos.y + worldAtCursor.y * nextZoom,
         };
+        vpRef.current = next;
+        return next;
       });
     };
 
     const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+
       if (e.button === 1) {
         zoomExtents();
         return;
       }
 
       const t = toolRef.current;
-      // Double-click finishes/commits active Line, Polyline, Spline, or Area measurement (like pressing Enter)
-      if ((t === 'polyline' || t === 'line' || t === 'spline' || t === 'measure_area') && pointsRef.current.length >= 1) {
-        finishActive(false);
+      // Left double-click finishes/commits active Line, Polyline, Spline, or Area measurement without changing screen zoom
+      if (t === 'polyline' || t === 'line' || t === 'spline' || t === 'measure_area') {
+        if (pointsRef.current.length >= 1) {
+          finishActive(false);
+        }
         return;
       }
 
@@ -2581,7 +2659,7 @@ export const CadCanvas = memo(
 
     const cursorClass = isPanningUi
       ? 'cad-canvas-panning'
-      : activeTool === 'pan'
+      : activeTool === 'pan' || panLockUi
         ? 'cad-canvas-pan'
         : 'cad-canvas-crosshair';
 
@@ -2603,6 +2681,7 @@ export const CadCanvas = memo(
           }}
           onPointerLeave={() => {
             insideRef.current = false;
+            stopEdgeAutoPan();
             scheduleRender();
           }}
           onWheel={handleWheel}
@@ -2650,6 +2729,44 @@ export const CadCanvas = memo(
           >
             [2D Wireframe]
           </button>
+          <span
+            className={`mx-1 h-3.5 w-[1px] ${
+              settings.paperLight ? 'bg-[#94A3B8]/60' : 'bg-[#475569]'
+            }`}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (activeTool === 'pan' && !panLockRef.current) {
+                onSelectTool('select');
+                return;
+              }
+              const next = !panLockRef.current;
+              panLockRef.current = next;
+              setPanLockUi(next);
+              if (next) {
+                stopEdgeAutoPan();
+              } else if (activeTool === 'pan') {
+                onSelectTool('select');
+              }
+            }}
+            title="Pan Screen with Left-Click Drag (also available via Right-Click menu)"
+            className={`flex items-center gap-1 px-2 py-0.5 rounded-[2px] border cursor-pointer transition-colors ${
+              panLockUi || activeTool === 'pan'
+                ? 'bg-[#0284C7] border-[#38BDF8] text-white font-semibold shadow-sm'
+                : settings.paperLight
+                  ? 'bg-white/85 border-[#CBD5E1] text-[#0F172A] hover:bg-[#E2E8F0]'
+                  : 'bg-[#2B333E]/90 border-[#4A5568] text-[#E2E8F0] hover:bg-[#3A4656]'
+            }`}
+          >
+            <Hand className="w-3 h-3" />
+            <span>Pan (Drag)</span>
+          </button>
+          {panLockUi && (
+            <span className="ml-1.5 px-2 py-0.5 rounded-[2px] bg-[#0F172A]/85 border border-[#38BDF8]/50 text-[#7DD3FC] text-[10px] font-mono">
+              Left-drag to move screen • Esc / Right-Click to exit
+            </span>
+          )}
         </div>
 
         {/* Orientation Compass Widget (top-right) */}
@@ -2706,6 +2823,33 @@ export const CadCanvas = memo(
             }}
             className="absolute z-40 w-[228px] bg-[#2D3540] border border-[#5A677A] shadow-2xl py-1 text-[11.5px] text-[#E6EAF0] select-none rounded-[2px]"
           >
+            <button
+              type="button"
+              onClick={() => {
+                if (panLockRef.current || activeTool === 'pan') {
+                  panLockRef.current = false;
+                  setPanLockUi(false);
+                  if (activeTool === 'pan') onSelectTool('select');
+                } else {
+                  panLockRef.current = true;
+                  setPanLockUi(true);
+                  stopEdgeAutoPan();
+                }
+                setContextMenu(null);
+              }}
+              className={`w-full px-2.5 py-1.5 flex items-center justify-between font-semibold cursor-pointer ${
+                panLockUi || activeTool === 'pan'
+                  ? 'bg-[#0284C7] hover:bg-[#0369A1] text-white'
+                  : 'bg-[#0EA5E9]/15 hover:bg-[#0284C7] text-[#7DD3FC] hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <Hand className="w-3.5 h-3.5" />
+                <span>{panLockUi || activeTool === 'pan' ? 'Exit Pan (Select Mode)' : 'Pan (Move Screen)'}</span>
+              </span>
+              <span className="font-mono text-[10px] opacity-85">P</span>
+            </button>
+            <div className="my-1 border-t border-[#3F4A5B]" />
             {contextMenu.targetIds.length > 0 && (
               <>
                 <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-[#94A3B8] border-b border-[#3F4A5B]">
