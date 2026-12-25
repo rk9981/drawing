@@ -26,8 +26,38 @@ import type {
   ViewportState,
 } from './types';
 
-function resolveColor(entity: CadEntity, layer: CadLayer | undefined, paperLight: boolean): string {
-  const raw = entity.color ?? layer?.color ?? (paperLight ? '#111827' : '#FFFFFF');
+function darkenForPrint(color: string): string {
+  const raw = color.trim();
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
+  if (!hexMatch) return '#0F172A';
+  let h = hexMatch[1];
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  // Pure white, near-white, or light neutral grays print as jet-dark border ink (#0F172A)
+  if (lum > 0.72 || (maxC - minC < 26 && lum > 0.25)) return '#0F172A';
+  if (lum > 0.24) {
+    const scale = 0.2 / lum;
+    const dr = Math.round(r * scale);
+    const dg = Math.round(g * scale);
+    const db = Math.round(b * scale);
+    return `#${dr.toString(16).padStart(2, '0')}${dg.toString(16).padStart(2, '0')}${db.toString(16).padStart(2, '0')}`;
+  }
+  return raw;
+}
+
+function resolveColor(
+  entity: CadEntity,
+  layer: CadLayer | undefined,
+  paperLight: boolean,
+  printMode?: boolean
+): string {
+  const raw = entity.color ?? layer?.color ?? (paperLight ? '#0F172A' : '#FFFFFF');
+  if (printMode) return darkenForPrint(raw);
   // Auto-invert pure white/ink-black so drawings stay legible when toggling Paper Light / Model Dark
   if (paperLight && raw.toUpperCase() === '#FFFFFF') return '#111827';
   if (paperLight && raw.toUpperCase() === '#4ADE80') return '#15803D';
@@ -224,11 +254,12 @@ function getHatchCanvasPattern(
   rawStepPx: number,
   color: string,
   alpha: number,
-  dashStyle: HatchDashStyle = 'solid'
+  dashStyle: HatchDashStyle = 'solid',
+  lineWidth = 0.9
 ): CanvasPattern | null {
   // Quantize spacing into tight integer buckets so zooming and 1mm-5mm presets stay crisp
   const qStep = Math.max(2, Math.min(48, Math.round(rawStepPx)));
-  const key = `${pat}|${qStep}|${color}|${alpha.toFixed(2)}|${dashStyle}`;
+  const key = `${pat}|${qStep}|${color}|${alpha.toFixed(2)}|${dashStyle}|${lineWidth.toFixed(1)}`;
   if (hatchPatternCache.has(key)) {
     return hatchPatternCache.get(key) ?? null;
   }
@@ -277,7 +308,7 @@ function getHatchCanvasPattern(
 
   t.strokeStyle = color;
   t.fillStyle = color;
-  t.lineWidth = 0.9;
+  t.lineWidth = lineWidth;
   t.globalAlpha = alpha;
   t.lineCap = 'round';
   t.lineJoin = 'round';
@@ -543,18 +574,21 @@ export function renderEntity(
     isGhost?: boolean;
     unitLabel?: string;
     dimStyle?: DimensionStyleSettings;
+    printMode?: boolean;
   }
 ) {
-  const { selected, showLineWeight, paperLight, isGhost, dimStyle, unitLabel } = options;
-  const baseColor = resolveColor(entity, layer, paperLight);
+  const { selected, showLineWeight, paperLight, isGhost, dimStyle, unitLabel, printMode } = options;
+  const baseColor = resolveColor(entity, layer, paperLight, printMode);
   const strokeColor = selected ? '#38BDF8' : baseColor;
   const lineType: LineType = entity.lineType ?? layer?.lineType ?? 'continuous';
   const weightMm = entity.lineWeight ?? layer?.lineWeight ?? 0.25;
-  const strokeW = selected
-    ? Math.max(2, showLineWeight ? weightMm * 3.8 + 0.8 : 2)
-    : showLineWeight
-      ? Math.max(1, weightMm * 3.8)
-      : 1.2;
+  const strokeW = printMode
+    ? Math.max(4.0, showLineWeight ? weightMm * 10 : 4.2)
+    : selected
+      ? Math.max(2, showLineWeight ? weightMm * 3.8 + 0.8 : 2)
+      : showLineWeight
+        ? Math.max(1, weightMm * 3.8)
+        : 1.2;
 
   ctx.save();
   if (isGhost) ctx.globalAlpha = 0.72;
@@ -563,7 +597,7 @@ export function renderEntity(
   ctx.lineWidth = strokeW;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.setLineDash(getLineDash(lineType, 1));
+  ctx.setLineDash(getLineDash(lineType, printMode ? 2.5 : 1));
 
   switch (entity.type) {
     case 'line': {
@@ -663,11 +697,11 @@ export function renderEntity(
 
     case 'text': {
       const p = worldToScreen({ x: entity.x, y: entity.y }, vp);
-      const pxSize = Math.max(6, entity.height * vp.zoom);
+      const pxSize = Math.max(printMode ? 14 : 6, entity.height * vp.zoom);
       ctx.setLineDash([]);
       ctx.translate(p.x, p.y);
       ctx.rotate(-entity.rotation);
-      ctx.font = `500 ${pxSize}px "IBM Plex Mono", monospace`;
+      ctx.font = `${printMode ? '700' : '500'} ${pxSize}px "IBM Plex Mono", monospace`;
       ctx.textAlign = entity.align ?? 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillText(entity.text, 0, 0);
@@ -701,14 +735,15 @@ export function renderEntity(
       };
 
       const rawStep = Math.max(2, entity.spacing * vp.zoom);
-      const alpha = isGhost ? 0.5 : 0.88;
+      const alpha = isGhost ? 0.5 : printMode ? 1.0 : 0.88;
       const pattern = getHatchCanvasPattern(
         ctx,
         entity.pattern,
         rawStep,
         strokeColor,
         alpha,
-        entity.dashStyle ?? 'solid'
+        entity.dashStyle ?? 'solid',
+        printMode ? 2.2 : 0.9
       );
 
       ctx.setLineDash([]);
@@ -739,12 +774,14 @@ export function renderEntity(
     case 'dimension': {
       const ds = dimStyle;
       const adaptDimCol = (c: string) => {
+        if (printMode) return darkenForPrint(c);
         const u = c.toUpperCase();
         if (paperLight && u === '#FFFFFF') return '#111827';
         if (!paperLight && u === '#111827') return '#FFFFFF';
         return c;
       };
-      const overallScale = Math.max(0.4, Math.min(4, ds?.overallScale ?? 1));
+      const baseOverallScale = Math.max(0.4, Math.min(4, ds?.overallScale ?? 1));
+      const overallScale = printMode ? baseOverallScale * 2.15 : baseOverallScale;
       const rawLineCol = entity.color ?? (ds?.lineColor || baseColor);
       const dimLineColor = selected ? '#38BDF8' : adaptDimCol(rawLineCol);
       const dimExtColor = selected ? '#38BDF8' : adaptDimCol(ds?.extColor || rawLineCol);
@@ -752,7 +789,7 @@ export function renderEntity(
       const arrowStyle = ds?.arrowStyle ?? 'arrow';
       const arrowSize = (ds?.arrowSize ?? 11) * overallScale;
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
-      const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+      const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
       const precision = ds?.precision ?? 2;
       const showUnit = ds?.showUnit ?? true;
       const showBox = ds?.showBox ?? false;
@@ -761,7 +798,11 @@ export function renderEntity(
       const textVertical = ds?.textVertical ?? 'centered';
       const textAlignment = ds?.textAlignment ?? 'aligned';
       const textOffset = (ds?.textOffset ?? 4) * overallScale;
-      const dimLW = selected ? Math.max(1.8, (ds?.dimLineWeight ?? 1.2) + 0.6) : (ds?.dimLineWeight ?? 1.2);
+      const dimLW = printMode
+        ? Math.max(3.6, (ds?.dimLineWeight ?? 1.2) * 2.8)
+        : selected
+          ? Math.max(1.8, (ds?.dimLineWeight ?? 1.2) + 0.6)
+          : (ds?.dimLineWeight ?? 1.2);
       const scaleFactor = ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0 ? ds.scaleFactor : 1;
       const decSep = ds?.decimalSeparator ?? '.';
       const suppressZeros = ds?.suppressTrailingZeros !== false;
@@ -811,7 +852,9 @@ export function renderEntity(
       const unitPart = showUnit && unitLabel ? ` ${unitLabel}` : '';
       const label = entity.textOverride ?? `${prefix}${numStr}${unitPart}${suffix}`;
       const baseFontPx = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(11, Math.min(24, entity.textHeight * vp.zoom));
-      const fontPx = Math.max(6, Math.min(80, baseFontPx * overallScale));
+      const fontPx = printMode
+        ? Math.max(14, Math.min(180, baseFontPx * overallScale))
+        : Math.max(6, Math.min(80, baseFontPx * overallScale));
       ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
       const tw = ctx.measureText(label).width;
 
@@ -924,19 +967,21 @@ export function renderEntity(
     case 'radial_dim': {
       const ds = dimStyle;
       const adaptRadCol = (c: string) => {
+        if (printMode) return darkenForPrint(c);
         const u = c.toUpperCase();
         if (paperLight && u === '#FFFFFF') return '#111827';
         if (!paperLight && u === '#111827') return '#FFFFFF';
         return c;
       };
+      const radPrintScale = printMode ? 2.15 : 1;
       const rawRadCol = entity.color ?? (ds?.lineColor || baseColor);
       const dimLineColor = selected ? '#38BDF8' : adaptRadCol(rawRadCol);
       const dimTextColor = selected ? '#38BDF8' : adaptRadCol(ds?.textColor || rawRadCol);
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
-      const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+      const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
       const precision = ds?.precision ?? 2;
       const showUnit = ds?.showUnit ?? true;
-      const arrowSize = ds?.arrowSize ?? 11;
+      const arrowSize = (ds?.arrowSize ?? 11) * radPrintScale;
 
       const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
       const edgeW = {
@@ -955,7 +1000,7 @@ export function renderEntity(
       ctx.setLineDash([]);
       ctx.strokeStyle = dimLineColor;
       ctx.fillStyle = dimLineColor;
-      ctx.lineWidth = selected ? 1.8 : 1.1;
+      ctx.lineWidth = printMode ? 3.4 : selected ? 1.8 : 1.1;
 
       ctx.beginPath();
       ctx.moveTo(start.x, start.y);
@@ -980,7 +1025,8 @@ export function renderEntity(
       const label = entity.isDiameter
         ? `Ø${formatNumber(entity.r * 2, precision)}${unitSuffix}`
         : `R${formatNumber(entity.r, precision)}${unitSuffix}`;
-      const fontPx = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
+      const baseRadFont = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
+      const fontPx = printMode ? Math.max(14, Math.min(140, baseRadFont * radPrintScale)) : baseRadFont;
       const labelPos = {
         x: (start.x + edgeS.x) / 2,
         y: (start.y + edgeS.y) / 2,
@@ -1054,9 +1100,10 @@ export function renderEntity(
     case 'leader': {
       const s1 = worldToScreen({ x: entity.x1, y: entity.y1 }, vp);
       const s2 = worldToScreen({ x: entity.x2, y: entity.y2 }, vp);
-      const landing = s2.x >= s1.x ? 18 : -18;
+      const ldScale = printMode ? 2.0 : 1;
+      const landing = (s2.x >= s1.x ? 18 : -18) * ldScale;
       ctx.setLineDash([]);
-      ctx.lineWidth = selected ? 1.8 : 1.2;
+      ctx.lineWidth = printMode ? 3.4 : selected ? 1.8 : 1.2;
       ctx.beginPath();
       ctx.moveTo(s1.x, s1.y);
       ctx.lineTo(s2.x, s2.y);
@@ -1064,7 +1111,7 @@ export function renderEntity(
       ctx.stroke();
 
       const ang = Math.atan2(s1.y - s2.y, s1.x - s2.x);
-      const aLen = 9;
+      const aLen = 9 * ldScale;
       ctx.beginPath();
       ctx.moveTo(s1.x, s1.y);
       ctx.lineTo(s1.x - aLen * Math.cos(ang - 0.32), s1.y - aLen * Math.sin(ang - 0.32));
@@ -1072,8 +1119,8 @@ export function renderEntity(
       ctx.closePath();
       ctx.fill();
 
-      const pxSize = Math.max(9, Math.min(20, entity.textHeight * vp.zoom));
-      ctx.font = `500 ${pxSize}px "IBM Plex Mono", monospace`;
+      const pxSize = Math.max(9, Math.min(20, entity.textHeight * vp.zoom)) * ldScale;
+      ctx.font = `${printMode ? '700' : '500'} ${pxSize}px "IBM Plex Mono", monospace`;
       ctx.textAlign = s2.x >= s1.x ? 'left' : 'right';
       ctx.textBaseline = 'middle';
       ctx.fillText(entity.text, s2.x + landing + (s2.x >= s1.x ? 5 : -5), s2.y);
@@ -1082,10 +1129,11 @@ export function renderEntity(
 
     case 'angular_dim': {
       const ds = dimStyle;
-      const dimLineColor = selected ? '#38BDF8' : (entity.color ?? (ds?.lineColor || baseColor));
-      const dimTextColor = selected ? '#38BDF8' : (ds?.textColor || dimLineColor);
+      const rawAngCol = entity.color ?? (ds?.lineColor || baseColor);
+      const dimLineColor = selected ? '#38BDF8' : printMode ? darkenForPrint(rawAngCol) : rawAngCol;
+      const dimTextColor = selected ? '#38BDF8' : printMode ? darkenForPrint(ds?.textColor || rawAngCol) : (ds?.textColor || dimLineColor);
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
-      const fontWeight = ds?.fontWeight === 'normal' ? '500' : '700';
+      const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
 
       const c = worldToScreen({ x: entity.cx, y: entity.cy }, vp);
       const rPx = Math.max(12, entity.radius * vp.zoom);
@@ -1100,7 +1148,7 @@ export function renderEntity(
       }
       ctx.setLineDash([]);
       ctx.strokeStyle = dimLineColor;
-      ctx.lineWidth = selected ? 1.8 : 1.1;
+      ctx.lineWidth = printMode ? 3.4 : selected ? 1.8 : 1.1;
 
       const s1 = worldToScreen({ x: entity.cx + entity.radius * Math.cos(a1), y: entity.cy + entity.radius * Math.sin(a1) }, vp);
       const s2 = worldToScreen({ x: entity.cx + entity.radius * Math.cos(a2), y: entity.cy + entity.radius * Math.sin(a2) }, vp);
@@ -1121,7 +1169,8 @@ export function renderEntity(
         vp
       );
       const label = `${formatNumber(radToDeg(sweep), 1)}°`;
-      const fontPx = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
+      const baseAngFont = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
+      const fontPx = printMode ? Math.max(14, Math.min(140, baseAngFont * 2.15)) : baseAngFont;
       ctx.font = `${fontWeight} ${fontPx}px "${fontFamily}", sans-serif`;
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = paperLight ? 'rgba(248, 250, 252, 0.96)' : 'rgba(15, 23, 42, 0.92)';

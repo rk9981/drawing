@@ -39,9 +39,9 @@ export function exportDocumentToPDF(
     compress: true,
   });
 
-  // Outer engineering border
-  pdf.setDrawColor(30, 41, 59);
-  pdf.setLineWidth(paperSize === 'a3' ? 0.6 : 0.5);
+  // Outer engineering border (dark crisp print ink)
+  pdf.setDrawColor(15, 23, 42);
+  pdf.setLineWidth(paperSize === 'a3' ? 0.65 : 0.55);
   pdf.rect(margin, margin, pageW - margin * 2, pageH - margin * 2);
 
   // Inner drawing area box (above title strip)
@@ -92,6 +92,7 @@ export function exportDocumentToPDF(
         paperLight: true,
         unitLabel: doc.unit,
         dimStyle: settings.dimStyle,
+        printMode: true,
       };
 
       // Pass 1: Hatches underneath drawn boundary lines
@@ -121,8 +122,8 @@ export function exportDocumentToPDF(
   // Title block divider & proportional info columns (works for A4/A3 & Portrait/Landscape)
   const tbY = pageH - margin - titleBlockH;
   const innerW = pageW - margin * 2;
-  pdf.setDrawColor(30, 41, 59);
-  pdf.setLineWidth(0.4);
+  pdf.setDrawColor(15, 23, 42);
+  pdf.setLineWidth(0.45);
   pdf.line(margin, tbY, pageW - margin, tbY);
 
   const col1 = margin + innerW * 0.44;
@@ -134,7 +135,7 @@ export function exportDocumentToPDF(
   pdf.line(col3, tbY, col3, pageH - margin);
   pdf.line(col4, tbY, col4, pageH - margin);
 
-  pdf.setTextColor(100, 116, 139);
+  pdf.setTextColor(30, 41, 59);
   pdf.setFontSize(paperSize === 'a3' ? 7.5 : 6.5);
   pdf.text('DRAWING TITLE', margin + 3, tbY + 4.5);
   pdf.text('SHEET', col1 + 2.5, tbY + 4.5);
