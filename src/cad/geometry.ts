@@ -4,6 +4,7 @@ import type {
   CadEntity,
   CircleEntity,
   DraftingSettings,
+  DrawingUnit,
   GripHandle,
   HatchDashStyle,
   HatchPattern,
@@ -18,6 +19,83 @@ import type {
 } from './types';
 
 export const EPS = 1e-6;
+
+/** Divisor from base mm readout into the selected display unit (mm=1, cm=10, m=1000, in=25.4, ft=304.8). */
+export function getUnitDivisorFromMm(unit: DrawingUnit | string | undefined): number {
+  switch (unit) {
+    case 'm':
+      return 1000;
+    case 'cm':
+      return 10;
+    case 'in':
+      return 25.4;
+    case 'ft':
+      return 304.8;
+    case 'mm':
+    default:
+      return 1;
+  }
+}
+
+export function getUnitDimDefaults(
+  unit: DrawingUnit
+): { precision: 0 | 1 | 2 | 3 | 4; showUnit: boolean; suppressTrailingZeros: boolean } {
+  switch (unit) {
+    case 'm':
+      return { precision: 2, showUnit: true, suppressTrailingZeros: false };
+    case 'cm':
+      return { precision: 1, showUnit: true, suppressTrailingZeros: true };
+    case 'in':
+    case 'ft':
+      return { precision: 2, showUnit: true, suppressTrailingZeros: false };
+    case 'mm':
+    default:
+      return { precision: 0, showUnit: false, suppressTrailingZeros: true };
+  }
+}
+
+export function resolveUnitDimFormat(
+  unit: DrawingUnit | string | undefined,
+  ds?: { precision?: number; showUnit?: boolean; suppressTrailingZeros?: boolean }
+): { precision: 0 | 1 | 2 | 3 | 4; showUnit: boolean; suppressTrailingZeros: boolean } {
+  if (unit === 'm') {
+    const rawPrec = ds?.precision;
+    const precision: 0 | 1 | 2 | 3 | 4 =
+      rawPrec !== undefined && rawPrec >= 2 ? (Math.min(4, Math.max(2, rawPrec)) as 2 | 3 | 4) : 2;
+    return {
+      precision,
+      showUnit: true,
+      suppressTrailingZeros: false,
+    };
+  }
+  if (unit === 'cm') {
+    const rawPrec = ds?.precision;
+    const precision: 0 | 1 | 2 | 3 | 4 =
+      rawPrec !== undefined && rawPrec >= 1 ? (Math.min(4, Math.max(1, rawPrec)) as 1 | 2 | 3 | 4) : 1;
+    return {
+      precision,
+      showUnit: ds?.showUnit ?? true,
+      suppressTrailingZeros: ds?.suppressTrailingZeros ?? true,
+    };
+  }
+  if (unit === 'in' || unit === 'ft') {
+    const rawPrec = ds?.precision;
+    const precision: 0 | 1 | 2 | 3 | 4 =
+      rawPrec !== undefined && rawPrec >= 2 ? (Math.min(4, Math.max(2, rawPrec)) as 2 | 3 | 4) : 2;
+    return {
+      precision,
+      showUnit: ds?.showUnit ?? true,
+      suppressTrailingZeros: false,
+    };
+  }
+  const mmPrec =
+    ds?.precision !== undefined ? (Math.min(4, Math.max(0, ds.precision)) as 0 | 1 | 2 | 3 | 4) : 0;
+  return {
+    precision: mmPrec,
+    showUnit: ds?.showUnit ?? false,
+    suppressTrailingZeros: ds?.suppressTrailingZeros ?? true,
+  };
+}
 
 export function createId(prefix = 'e'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;

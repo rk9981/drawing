@@ -28,12 +28,14 @@ import {
   getCombinedBBox,
   getEntityBBox,
   getEntityGrips,
+  getUnitDivisorFromMm,
   hitTestEntity,
   isEntityInsideBox,
   mirrorEntity,
   normalizeAngle,
   offsetEntity,
   radToDeg,
+  resolveUnitDimFormat,
   rotateEntity,
   scaleEntity,
   screenToWorld,
@@ -760,6 +762,8 @@ export const CadCanvas = memo(
         ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
           ? ds.scaleFactor
           : 1000 / 23;
+      // Next: / Corner: / Radius: dynamic input is always entered in mm
+      const typedToWorld = (typed: number) => typed / dynScale;
 
       // For Rectangle Dynamic Input: field 1 = Width, field 2 = Height (respects mouse quadrant!)
       if (tool === 'rect' || tool === 'hatch') {
@@ -767,11 +771,11 @@ export const CadCanvas = memo(
         const signY = fallbackCursor.y >= base.y ? 1 : -1;
         const useW =
           lenStr !== '' && Number.isFinite(Number(lenStr)) && Number(lenStr) > 0
-            ? Number(lenStr) / dynScale
+            ? typedToWorld(Number(lenStr))
             : Math.abs(fallbackCursor.x - base.x);
         const useH =
           angStr !== '' && Number.isFinite(Number(angStr)) && Number(angStr) > 0
-            ? Number(angStr) / dynScale
+            ? typedToWorld(Number(angStr))
             : Math.abs(fallbackCursor.y - base.y);
         if (lenStr === '' && angStr === '') return fallbackCursor;
         return { x: base.x + signX * useW, y: base.y + signY * useH };
@@ -782,7 +786,7 @@ export const CadCanvas = memo(
 
       const useLen =
         lenStr !== '' && Number.isFinite(Number(lenStr)) && Number(lenStr) > 0
-          ? Number(lenStr) / dynScale
+          ? typedToWorld(Number(lenStr))
           : fallbackLen;
       const useAng =
         angStr !== '' && Number.isFinite(Number(angStr)) ? (Number(angStr) * Math.PI) / 180 : fallbackAng;
@@ -1135,10 +1139,15 @@ export const CadCanvas = memo(
                 dsLog?.scaleFactor && Number.isFinite(dsLog.scaleFactor) && dsLog.scaleFactor > 0
                   ? dsLog.scaleFactor
                   : 1000 / 23;
-              onCommitEntities(
-                nextEntities,
-                `Line${ltSuffix} ${formatNumber(len * logScale, dsLog?.precision ?? 0)} mm`
-              );
+              const logDiv = getUnitDivisorFromMm(curDoc.unit);
+              const logFmt = resolveUnitDimFormat(curDoc.unit, dsLog);
+              const logVal = (len * logScale) / logDiv;
+              const logStr = logFmt.suppressTrailingZeros
+                ? formatNumber(logVal, logFmt.precision)
+                : Math.abs(logVal) < 1e-6
+                  ? (0).toFixed(logFmt.precision)
+                  : logVal.toFixed(logFmt.precision);
+              onCommitEntities(nextEntities, `Line${ltSuffix} ${logStr} ${curDoc.unit}`);
               focusViewIfTiny((p1.x + finalPt.x) / 2, (p1.y + finalPt.y) / 2, len);
               // Chain continuously for multi-segment LINE drawing
               pointsRef.current = [finalPt];
@@ -1972,7 +1981,14 @@ export const CadCanvas = memo(
           dsFeed?.scaleFactor && Number.isFinite(dsFeed.scaleFactor) && dsFeed.scaleFactor > 0
             ? dsFeed.scaleFactor
             : 1000 / 23;
-        const feedPrec = dsFeed?.precision ?? 0;
+        const feedDiv = getUnitDivisorFromMm(curDoc.unit);
+        const feedFmt = resolveUnitDimFormat(curDoc.unit, dsFeed);
+        const fmtFeedLog = (v: number) =>
+          feedFmt.suppressTrailingZeros
+            ? formatNumber(v, feedFmt.precision)
+            : Math.abs(v) < 1e-6
+              ? (0).toFixed(feedFmt.precision)
+              : v.toFixed(feedFmt.precision);
         if (tool === 'line' && pts.length >= 1 && num > 0) {
           const base = pts[pts.length - 1];
           const cur = cursorWorldRef.current;
@@ -1997,7 +2013,7 @@ export const CadCanvas = memo(
           const dim = createAutoDimensionForCircle(c.x, c.y, r, isDia);
           onCommitEntities(
             dim ? [...curDoc.entities, circle, dim] : [...curDoc.entities, circle],
-            `Circle ${isDia ? `Ø${formatNumber(r * 2 * feedScale, feedPrec)}` : `R${formatNumber(r * feedScale, feedPrec)}`} mm`
+            `Circle ${isDia ? `Ø${fmtFeedLog((r * 2 * feedScale) / feedDiv)}` : `R${fmtFeedLog((r * feedScale) / feedDiv)}`} ${curDoc.unit}`
           );
           focusViewIfTiny(c.x, c.y, r * 2);
           pointsRef.current = [];

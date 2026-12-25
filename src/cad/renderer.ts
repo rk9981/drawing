@@ -7,8 +7,10 @@ import {
   getDimensionGeometry,
   getEntityGrips,
   getPolygonVertices,
+  getUnitDivisorFromMm,
   normalizeAngle,
   radToDeg,
+  resolveUnitDimFormat,
   screenToWorld,
   worldToScreen,
 } from './geometry';
@@ -790,8 +792,9 @@ export function renderEntity(
       const arrowSize = (ds?.arrowSize ?? 11) * overallScale;
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
-      const precision = ds?.precision ?? 0;
-      const showUnit = ds?.showUnit ?? false;
+      const resolvedFmt = resolveUnitDimFormat(unitLabel, ds);
+      const precision = resolvedFmt.precision;
+      const showUnit = resolvedFmt.showUnit;
       const showBox = ds?.showBox ?? false;
       const extOffset = (ds?.extOffset ?? 2) * overallScale;
       const extExtend = (ds?.extExtend ?? 5) * overallScale;
@@ -808,7 +811,7 @@ export function renderEntity(
           ? ds.scaleFactor
           : 1000 / 23;
       const decSep = ds?.decimalSeparator ?? '.';
-      const suppressZeros = ds?.suppressTrailingZeros !== false;
+      const suppressZeros = resolvedFmt.suppressTrailingZeros;
       const prefix = ds?.prefix ?? '';
       const suffix = ds?.suffix ?? '';
 
@@ -844,8 +847,9 @@ export function renderEntity(
       if (!ds?.suppressExtLine1) drawExt(sp1, sd1);
       if (!ds?.suppressExtLine2) drawExt(sp2, sd2);
 
-      // Measure label with Primary Units formatting (scale factor, separator, trailing zeros, prefix/suffix, unit)
-      const scaledVal = g.value * scaleFactor;
+      // Measure label with Primary Units formatting (scale factor, unit conversion, separator, trailing zeros, prefix/suffix)
+      const unitDivisor = getUnitDivisorFromMm(unitLabel);
+      const scaledVal = (g.value * scaleFactor) / unitDivisor;
       let numStr = suppressZeros
         ? formatNumber(scaledVal, precision)
         : Math.abs(scaledVal) < 1e-6
@@ -982,8 +986,9 @@ export function renderEntity(
       const dimTextColor = selected ? '#38BDF8' : adaptRadCol(ds?.textColor || rawRadCol);
       const fontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
       const fontWeight = printMode ? '700' : ds?.fontWeight === 'normal' ? '500' : '700';
-      const precision = ds?.precision ?? 0;
-      const showUnit = ds?.showUnit ?? false;
+      const radFmt = resolveUnitDimFormat(unitLabel, ds);
+      const precision = radFmt.precision;
+      const showUnit = radFmt.showUnit;
       const radScaleFactor =
         ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
           ? ds.scaleFactor
@@ -1028,10 +1033,18 @@ export function renderEntity(
         ctx.fill();
       }
 
+      const radUnitDiv = getUnitDivisorFromMm(unitLabel);
+      const radSuppress = radFmt.suppressTrailingZeros;
+      const fmtRad = (v: number) =>
+        radSuppress
+          ? formatNumber(v, precision)
+          : Math.abs(v) < 1e-6
+            ? (0).toFixed(precision)
+            : v.toFixed(precision);
       const unitSuffix = showUnit && unitLabel ? ` ${unitLabel}` : '';
       const label = entity.isDiameter
-        ? `Ø${formatNumber(entity.r * 2 * radScaleFactor, precision)}${unitSuffix}`
-        : `R${formatNumber(entity.r * radScaleFactor, precision)}${unitSuffix}`;
+        ? `Ø${fmtRad((entity.r * 2 * radScaleFactor) / radUnitDiv)}${unitSuffix}`
+        : `R${fmtRad((entity.r * radScaleFactor) / radUnitDiv)}${unitSuffix}`;
       const baseRadFont = ds ? Math.max(6, Math.min(64, ds.fontSizePx)) : Math.max(9, Math.min(24, entity.textHeight * vp.zoom));
       const fontPx = printMode ? Math.max(14, Math.min(140, baseRadFont * radPrintScale)) : baseRadFont;
       const labelPos = {
@@ -1598,15 +1611,24 @@ export function renderPreview(
         ds?.scaleFactor && Number.isFinite(ds.scaleFactor) && ds.scaleFactor > 0
           ? ds.scaleFactor
           : 1000 / 23;
-      const livePrec = ds?.precision ?? 0;
-      const lenText =
-        preview.dynamicLength !== undefined && preview.dynamicLength !== ''
-          ? ds?.showUnit
-            ? `${preview.dynamicLength} ${doc.unit}`
-            : `${preview.dynamicLength}`
-          : ds?.showUnit
-            ? `${formatNumber(lenW * liveScale, livePrec)} ${doc.unit}`
-            : `${formatNumber(lenW * liveScale, livePrec)}`;
+      const liveUnitDiv = getUnitDivisorFromMm(doc.unit);
+      const liveFmt = resolveUnitDimFormat(doc.unit, ds);
+      const livePrec = liveFmt.precision;
+      const liveSuppress = liveFmt.suppressTrailingZeros;
+      const fmtLive = (v: number) =>
+        liveSuppress
+          ? formatNumber(v, livePrec)
+          : Math.abs(v) < 1e-6
+            ? (0).toFixed(livePrec)
+            : v.toFixed(livePrec);
+      const rawLiveMm =
+        preview.dynamicLength !== undefined &&
+        preview.dynamicLength !== '' &&
+        Number.isFinite(Number(preview.dynamicLength))
+          ? Number(preview.dynamicLength)
+          : lenW * liveScale;
+      const liveDisplayVal = fmtLive(rawLiveMm / liveUnitDiv);
+      const lenText = liveFmt.showUnit ? `${liveDisplayVal} ${doc.unit}` : liveDisplayVal;
       const mid = { x: (d1.x + d2.x) / 2, y: (d1.y + d2.y) / 2 };
       const liveFontPx = ds ? Math.max(8, Math.min(48, ds.fontSizePx)) : 11;
       const liveFontFamily = ds?.fontFamily ?? 'IBM Plex Mono';
@@ -2012,8 +2034,8 @@ export function renderPreview(
         dimDs?.scaleFactor && Number.isFinite(dimDs.scaleFactor) && dimDs.scaleFactor > 0
           ? dimDs.scaleFactor
           : 1000 / 23;
-      const dynPrec = dimDs?.precision ?? 0;
-      const fmtDyn = (rawVal: number) => formatNumber(rawVal * dynScale, dynPrec);
+      // Cursor dynamic input (Next:, Corner:, Radius:, etc.) always displays length in integer mm
+      const fmtDyn = (rawVal: number) => String(Math.round(rawVal * dynScale));
 
       if (preview.tool === 'rect' || preview.tool === 'hatch') {
         const fW = preview.dynamicLength ? preview.dynamicLength : fmtDyn(wVal);

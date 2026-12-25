@@ -9,7 +9,7 @@ import {
   type DimensionStyleSettings,
   type DrawingUnit,
 } from '../cad/types';
-import { formatNumber } from '../cad/geometry';
+import { formatNumber, getUnitDimDefaults, getUnitDivisorFromMm, resolveUnitDimFormat } from '../cad/geometry';
 
 type DimStyleTab = 'lines' | 'arrows' | 'text' | 'units' | 'fit';
 
@@ -114,12 +114,12 @@ const STYLE_PRESETS: Array<{ id: string; label: string; desc: string; patch: Par
 ];
 
 function formatPreviewValue(val: number, ds: DimensionStyleSettings, unit: DrawingUnit): string {
-  const scale = ds.scaleFactor && ds.scaleFactor > 0 ? ds.scaleFactor : 1;
-  const scaled = val * scale;
-  const suppress = ds.suppressTrailingZeros !== false;
-  let num = suppress ? formatNumber(scaled, ds.precision) : scaled.toFixed(ds.precision);
+  const scale = ds.scaleFactor && ds.scaleFactor > 0 ? ds.scaleFactor : 1000 / 23;
+  const scaled = (val * scale) / getUnitDivisorFromMm(unit);
+  const fmt = resolveUnitDimFormat(unit, ds);
+  let num = fmt.suppressTrailingZeros ? formatNumber(scaled, fmt.precision) : scaled.toFixed(fmt.precision);
   if (ds.decimalSeparator === ',') num = num.replace('.', ',');
-  const unitPart = ds.showUnit ? ` ${unit}` : '';
+  const unitPart = fmt.showUnit ? ` ${unit}` : '';
   return `${ds.prefix ?? ''}${num}${unitPart}${ds.suffix ?? ''}`;
 }
 
@@ -135,8 +135,11 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
   const [draft, setDraft] = useState<DimensionStyleSettings>(dimStyle);
 
   useEffect(() => {
-    if (open) setDraft(dimStyle);
-  }, [open, dimStyle]);
+    if (open) {
+      const fmt = resolveUnitDimFormat(docUnit, dimStyle);
+      setDraft({ ...dimStyle, precision: fmt.precision, showUnit: fmt.showUnit, suppressTrailingZeros: fmt.suppressTrailingZeros });
+    }
+  }, [open, dimStyle, docUnit]);
 
   useEffect(() => {
     if (!open) return;
@@ -842,7 +845,16 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
                   <span className="text-[#CBD5E1]">Drawing unit</span>
                   <select
                     value={docUnit}
-                    onChange={(e) => onChangeUnit(e.target.value as DrawingUnit)}
+                    onChange={(e) => {
+                      const nextUnit = e.target.value as DrawingUnit;
+                      onChangeUnit(nextUnit);
+                      const defaults = getUnitDimDefaults(nextUnit);
+                      update({
+                        precision: defaults.precision,
+                        showUnit: defaults.showUnit,
+                        suppressTrailingZeros: defaults.suppressTrailingZeros,
+                      });
+                    }}
                     className="h-[26px] w-28 px-2 bg-[#141A22] border border-[#475569] rounded-[2px] text-[11px] font-mono text-white cursor-pointer"
                   >
                     <option value="mm">mm (Millimeter)</option>
@@ -889,7 +901,7 @@ export const DimStyleModal: React.FC<DimStyleModalProps> = ({
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={draft.suppressTrailingZeros !== false}
+                    checked={draft.suppressTrailingZeros ?? (docUnit !== 'm')}
                     onChange={(e) => update({ suppressTrailingZeros: e.target.checked })}
                     className="accent-[#38BDF8]"
                   />

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { exportToDXF, exportToSVG, importFromDXF, triggerDownload } from './cad/dxf';
 import { exportDocumentToPDF, type PdfExportOptions } from './cad/pdf';
-import { arrayEntitiesRect, createId, explodeEntity, joinLinesToPolyline, parseCoordinateInput, translateEntity } from './cad/geometry';
+import { arrayEntitiesRect, createId, explodeEntity, getUnitDimDefaults, joinLinesToPolyline, parseCoordinateInput, translateEntity } from './cad/geometry';
 import { createHistory, pushHistory, redoHistory, undoHistory, type HistoryState } from './cad/history';
 import { CAD_TEMPLATES, buildBlankTemplate } from './cad/templates';
 import type {
@@ -56,6 +56,7 @@ const DEFAULT_DIM_STYLE: DraftingSettings['dimStyle'] = {
   extOffset: 2,
   extExtend: 5,
   scaleFactor: 1000 / 23,
+  suppressTrailingZeros: true,
 };
 
 function loadSavedDimStyle(): DraftingSettings['dimStyle'] {
@@ -366,6 +367,24 @@ export default function App() {
 
   const handleChangeUnit = useCallback((u: DrawingUnit) => {
     setHistory((prev) => pushHistory(prev, { ...prev.present, unit: u, updatedAt: Date.now() }));
+    const defaults = getUnitDimDefaults(u);
+    setSettings((prev) => {
+      const next = {
+        ...prev,
+        dimStyle: {
+          ...prev.dimStyle,
+          precision: defaults.precision,
+          showUnit: defaults.showUnit,
+          suppressTrailingZeros: defaults.suppressTrailingZeros,
+        },
+      };
+      try {
+        localStorage.setItem(DIM_STYLE_KEY, JSON.stringify(next.dimStyle));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   }, []);
 
   const handleRenameDoc = useCallback((name: string) => {
