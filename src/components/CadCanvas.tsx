@@ -589,12 +589,20 @@ export const CadCanvas = memo(
           toolRef.current === 'dim_linear' ||
           toolRef.current === 'dim_aligned' ||
           toolRef.current === 'dim_angular';
-        const tolWorld = (isDimTool ? 16 : 12) / vpRef.current.zoom;
+        // Cap OSNAP capture radius at 0.24 world mm (under 1/4 mm) so parallel lines
+        // drawn at 1 mm, 0.5 mm (1/2 mm), or even 0.25 mm never magnet-snap into an existing line.
+        const tolWorld = isDimTool
+          ? 16 / vpRef.current.zoom
+          : Math.min(0.24, 6 / vpRef.current.zoom);
         const base = pointsRef.current.length > 0 ? pointsRef.current[pointsRef.current.length - 1] : null;
         const adaptiveGridStep =
           curSettings.fixedGridStep && curSettings.fixedGridStep >= 0.01
             ? curSettings.fixedGridStep
             : getAdaptiveGridStep(vpRef.current.zoom, 0.01);
+        const activeSnapStep =
+          curSettings.fixedGridStep && curSettings.fixedGridStep >= 0.01
+            ? curSettings.fixedGridStep
+            : Math.min(adaptiveGridStep, 0.5);
 
         // 1. OSNAP (endpoint, midpoint, center, quadrant, intersection, perpendicular) takes top priority.
         // Always enable OSNAP during dimensioning so clicking a line edge/corner snaps cleanly even if OSNAP toggle is off.
@@ -631,10 +639,10 @@ export const CadCanvas = memo(
         // 2. Apply ORTHO / POLAR constraint (never skipped by Grid Snap!)
         const constrained = applyOrthoOrPolar(rawWorld, base, curSettings);
 
-        // 3. Apply Grid Snap aligned with the exact visible grid step
-        if (curSettings.gridSnap && adaptiveGridStep > 0) {
-          let gx = Math.round(constrained.point.x / adaptiveGridStep) * adaptiveGridStep;
-          let gy = Math.round(constrained.point.y / adaptiveGridStep) * adaptiveGridStep;
+        // 3. Apply Grid Snap with at least 0.5 mm precision when no fixed step is chosen
+        if (curSettings.gridSnap && activeSnapStep > 0) {
+          let gx = Math.round(constrained.point.x / activeSnapStep) * activeSnapStep;
+          let gy = Math.round(constrained.point.y / activeSnapStep) * activeSnapStep;
 
           // Keep strict horizontal/vertical lock when ORTHO + SNAP are both ON
           if (curSettings.ortho && base && constrained.polarGuide) {
