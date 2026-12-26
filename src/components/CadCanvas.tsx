@@ -585,13 +585,17 @@ export const CadCanvas = memo(
     const computeSmartWorldPoint = useCallback(
       (rawWorld: Point2D): { pt: Point2D; snap: ReturnType<typeof computeSnap>; polarGuide: PreviewState['polarGuide'] } => {
         const curSettings = settingsRef.current;
-        const isDimTool =
+        const isDimMeasureTool =
           toolRef.current === 'dim_linear' ||
           toolRef.current === 'dim_aligned' ||
           toolRef.current === 'dim_angular';
+        const isPlacingDimOffset =
+          (toolRef.current === 'dim_linear' || toolRef.current === 'dim_aligned') &&
+          pointsRef.current.length === 2;
+        const isDimPickPoint = isDimMeasureTool && !isPlacingDimOffset;
         // Cap OSNAP capture radius at 0.24 world mm (under 1/4 mm) so parallel lines
-        // drawn at 1 mm, 0.5 mm (1/2 mm), or even 0.25 mm never magnet-snap into an existing line.
-        const tolWorld = isDimTool
+        // and dimension offset clicks at 1 mm, 2 mm, 3 mm, or 0.5 mm never magnet-snap into an existing line.
+        const tolWorld = isDimPickPoint
           ? 16 / vpRef.current.zoom
           : Math.min(0.24, 6 / vpRef.current.zoom);
         const base = pointsRef.current.length > 0 ? pointsRef.current[pointsRef.current.length - 1] : null;
@@ -604,9 +608,19 @@ export const CadCanvas = memo(
             ? curSettings.fixedGridStep
             : Math.min(adaptiveGridStep, 0.5);
 
+        // On step 3 (placing dimension offset line), allow exact free placement at 1mm, 2mm, 3mm, or any distance.
+        if (isPlacingDimOffset) {
+          if (curSettings.gridSnap && activeSnapStep > 0) {
+            const gx = Math.round(rawWorld.x / activeSnapStep) * activeSnapStep;
+            const gy = Math.round(rawWorld.y / activeSnapStep) * activeSnapStep;
+            return { pt: { x: gx, y: gy }, snap: { point: { x: gx, y: gy }, type: 'grid' }, polarGuide: null };
+          }
+          return { pt: rawWorld, snap: null, polarGuide: null };
+        }
+
         // 1. OSNAP (endpoint, midpoint, center, quadrant, intersection, perpendicular) takes top priority.
-        // Always enable OSNAP during dimensioning so clicking a line edge/corner snaps cleanly even if OSNAP toggle is off.
-        const osnapSettings = isDimTool
+        // Always enable OSNAP during dimension point-picking so clicking a line edge/corner snaps cleanly even if OSNAP toggle is off.
+        const osnapSettings = isDimPickPoint
           ? {
               ...curSettings,
               osnap: true,
@@ -622,7 +636,7 @@ export const CadCanvas = memo(
             }
           : { ...curSettings, gridSnap: false };
         const osnapHit =
-          curSettings.osnap || isDimTool
+          curSettings.osnap || isDimPickPoint
             ? computeSnap(
                 rawWorld,
                 getVisibleEntities(),
@@ -681,8 +695,8 @@ export const CadCanvas = memo(
       const dy = p2.y - p1.y;
       const nx = -dy / len;
       const ny = dx / len;
-      // Scale proportionally so both 10 cm lines and 1000 cm walls look razor-sharp
-      const offsetDist = Math.max(0.5, Math.min(len * 0.25, 28 / vpRef.current.zoom));
+      // Place auto dimension cleanly at 1 mm parallel to the line
+      const offsetDist = 1;
       const textHeight = Math.max(0.5, Math.min(len * 0.14, 12 / vpRef.current.zoom));
       const orientation: 'aligned' | 'horizontal' | 'vertical' =
         Math.abs(dy) < 1e-3 ? 'horizontal' : Math.abs(dx) < 1e-3 ? 'vertical' : 'aligned';
@@ -704,7 +718,7 @@ export const CadCanvas = memo(
     const createAutoDimensionsForRect = useCallback((x: number, y: number, w: number, h: number): CadEntity[] => {
       if (!settingsRef.current.autoDimension || w < 1e-2 || h < 1e-2) return [];
       const refSize = Math.min(w, h);
-      const off = Math.max(0.6, Math.min(refSize * 0.28, 28 / vpRef.current.zoom));
+      const off = 1;
       const th = Math.max(0.5, Math.min(refSize * 0.14, 12 / vpRef.current.zoom));
       const layerId = getDimLayerId();
       return [
@@ -1552,7 +1566,7 @@ export const CadCanvas = memo(
                 if (len > 1e-3) {
                   const nx = -dy / len;
                   const ny = dx / len;
-                  const offDist = Math.max(0.6, Math.min(len * 0.25, 26 / vpRef.current.zoom));
+                  const offDist = 1;
                   const th = Math.max(0.5, Math.min(len * 0.16, 13 / vpRef.current.zoom));
                   const orientation: 'aligned' | 'horizontal' | 'vertical' =
                     tool === 'dim_aligned'
@@ -1586,7 +1600,7 @@ export const CadCanvas = memo(
                 const { x, y, width: w, height: h } = rawClickHit;
                 if (w > 1e-3 && h > 1e-3) {
                   const refSize = Math.min(w, h);
-                  const off = Math.max(0.6, Math.min(refSize * 0.28, 26 / vpRef.current.zoom));
+                  const off = 1;
                   const th = Math.max(0.5, Math.min(refSize * 0.16, 13 / vpRef.current.zoom));
                   const layerId = getDimLayerId();
                   const dims: CadEntity[] = [
@@ -1638,7 +1652,7 @@ export const CadCanvas = memo(
               if (len > 1e-3) {
                 const nx = -dy / len;
                 const ny = dx / len;
-                const offDist = Math.max(0.6, Math.min(len * 0.25, 26 / vpRef.current.zoom));
+                const offDist = 1;
                 const th = Math.max(0.5, Math.min(Math.max(len, 1) * 0.16, 13 / vpRef.current.zoom));
                 const orientation: 'aligned' | 'horizontal' | 'vertical' =
                   tool === 'dim_aligned'
@@ -1682,6 +1696,26 @@ export const CadCanvas = memo(
               tool === 'dim_aligned'
                 ? 'aligned'
                 : Math.abs(p2.y - p1.y) < 1e-4 ? 'horizontal' : Math.abs(p2.x - p1.x) < 1e-4 ? 'vertical' : dx > dy ? 'vertical' : 'horizontal';
+            let finalOffX = pt.x;
+            let finalOffY = pt.y;
+            if (orientation === 'aligned' && len > 1e-4) {
+              const nx = -(p2.y - p1.y) / len;
+              const ny = (p2.x - p1.x) / len;
+              const signed = (pt.x - p1.x) * nx + (pt.y - p1.y) * ny;
+              if (Math.abs(signed) < 1) {
+                const sign = signed >= 0 ? 1 : -1;
+                finalOffX = (p1.x + p2.x) / 2 + nx * 1 * sign;
+                finalOffY = (p1.y + p2.y) / 2 + ny * 1 * sign;
+              }
+            } else if (orientation === 'horizontal') {
+              if (Math.abs(pt.y - p1.y) < 1) {
+                finalOffY = p1.y + (pt.y >= p1.y ? 1 : -1);
+              }
+            } else if (orientation === 'vertical') {
+              if (Math.abs(pt.x - p1.x) < 1) {
+                finalOffX = p1.x + (pt.x >= p1.x ? 1 : -1);
+              }
+            }
             const dim: CadEntity = {
               id: createId('dm'),
               layerId: getDimLayerId(),
@@ -1690,8 +1724,8 @@ export const CadCanvas = memo(
               y1: p1.y,
               x2: p2.x,
               y2: p2.y,
-              offsetX: pt.x,
-              offsetY: pt.y,
+              offsetX: finalOffX,
+              offsetY: finalOffY,
               orientation,
               textHeight: Math.max(0.5, Math.min(Math.max(len, 1) * 0.16, 13 / vpRef.current.zoom)),
             };

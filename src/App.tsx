@@ -83,7 +83,7 @@ const DEFAULT_SETTINGS: DraftingSettings = {
   showLineWeight: true,
   dynamicInput: false,
   autoDimension: false,
-  dimClickMode: '2point',
+  dimClickMode: '3point',
   dimStyle: loadSavedDimStyle(),
   paperLight: false,
   osnapModes: {

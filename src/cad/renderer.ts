@@ -1566,7 +1566,7 @@ export function renderPreview(
       // Offset live dimension line perpendicular to segment
       const nx = -dyS / lenS;
       const ny = dxS / lenS;
-      const off = -28;
+      const off = -Math.max(4, Math.min(18, 1 * vp.zoom));
       const d1 = { x: p1.x + nx * off, y: p1.y + ny * off };
       const d2 = { x: p2.x + nx * off, y: p2.y + ny * off };
       const extDir = off >= 0 ? 1 : -1;
@@ -1936,6 +1936,27 @@ export function renderPreview(
         preview.tool === 'dim_aligned'
           ? 'aligned'
           : Math.abs(p2.y - p1.y) < 1e-4 ? 'horizontal' : Math.abs(p2.x - p1.x) < 1e-4 ? 'vertical' : dx > dy ? 'vertical' : 'horizontal';
+      const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      let prevOffX = cur.x;
+      let prevOffY = cur.y;
+      if (orientation === 'aligned' && len > 1e-4) {
+        const nx = -(p2.y - p1.y) / len;
+        const ny = (p2.x - p1.x) / len;
+        const signed = (cur.x - p1.x) * nx + (cur.y - p1.y) * ny;
+        if (Math.abs(signed) < 1) {
+          const sign = signed >= 0 ? 1 : -1;
+          prevOffX = (p1.x + p2.x) / 2 + nx * 1 * sign;
+          prevOffY = (p1.y + p2.y) / 2 + ny * 1 * sign;
+        }
+      } else if (orientation === 'horizontal') {
+        if (Math.abs(cur.y - p1.y) < 1) {
+          prevOffY = p1.y + (cur.y >= p1.y ? 1 : -1);
+        }
+      } else if (orientation === 'vertical') {
+        if (Math.abs(cur.x - p1.x) < 1) {
+          prevOffX = p1.x + (cur.x >= p1.x ? 1 : -1);
+        }
+      }
       renderEntity(
         ctx,
         {
@@ -1946,8 +1967,8 @@ export function renderPreview(
           y1: p1.y,
           x2: p2.x,
           y2: p2.y,
-          offsetX: cur.x,
-          offsetY: cur.y,
+          offsetX: prevOffX,
+          offsetY: prevOffY,
           orientation,
           textHeight: settings.textHeight,
         },

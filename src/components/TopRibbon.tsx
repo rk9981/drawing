@@ -1986,12 +1986,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 label="Point to Point"
                 shortcut="DIM"
                 icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
-                onClick={() => {
-                  if (settings.dimClickMode !== '2point') {
-                    onUpdateSettings({ dimClickMode: '2point' });
-                  }
-                  onSelectTool('dim_linear');
-                }}
+                onClick={() => onSelectTool('dim_linear')}
               />
               <BigBtn
                 active={activeTool === 'dim_aligned'}
@@ -2503,12 +2498,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 label="Point to Point"
                 shortcut="DIM"
                 icon={<Ruler className="w-5 h-5 text-[#4ADE80]" />}
-                onClick={() => {
-                  if (settings.dimClickMode !== '2point') {
-                    onUpdateSettings({ dimClickMode: '2point' });
-                  }
-                  onSelectTool('dim_linear');
-                }}
+                onClick={() => onSelectTool('dim_linear')}
               />
               <BigBtn
                 active={activeTool === 'dim_aligned'}
