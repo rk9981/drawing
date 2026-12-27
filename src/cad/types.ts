@@ -404,7 +404,7 @@ export interface GripHandle {
   entityId: string;
   gripId: string;
   point: Point2D;
-  kind: 'endpoint' | 'midpoint' | 'center' | 'corner' | 'radius' | 'offset';
+  kind: 'endpoint' | 'midpoint' | 'center' | 'corner' | 'radius' | 'offset' | 'rotate';
 }
 
 export interface CommandLogEntry {

@@ -19,6 +19,7 @@ import {
   computePolygonArea,
   computeSnap,
   createId,
+  degToRad,
   doesEntityCrossBox,
   extendLineToBoundary,
   filletTwoLines,
@@ -106,6 +107,7 @@ interface TextInputOverlay {
   world: Point2D;
   value: string;
   height: number;
+  rotationDeg?: number;
   color?: string;
   mode: 'text' | 'leader' | 'dim_override';
   editEntityId?: string;
@@ -202,6 +204,8 @@ export const CadCanvas = memo(
     const offsetTargetIdRef = useRef<string | null>(null);
     const pickFirstRef = useRef<{ id: string; clickPt: Point2D } | null>(null);
     const [textOverlay, setTextOverlay] = useState<TextInputOverlay | null>(null);
+    const textOverlayRef = useRef<TextInputOverlay | null>(null);
+    textOverlayRef.current = textOverlay;
     const textInputRef = useRef<HTMLInputElement>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [isPanningUi, setIsPanningUi] = useState(false);
@@ -227,6 +231,10 @@ export const CadCanvas = memo(
       }, 10);
       return () => window.clearTimeout(id);
     }, [textOverlay?.screen.x, textOverlay?.screen.y, textOverlay?.editEntityId]);
+
+    useEffect(() => {
+      scheduleRenderRef.current();
+    }, [textOverlay]);
 
     const previewRef = useRef<PreviewState>({
       tool: activeTool,
@@ -322,10 +330,13 @@ export const CadCanvas = memo(
           selEntities.push(target);
         }
       }
+      const curTextOv = textOverlayRef.current;
       // Pass 2: Draw all lines, shapes, dimensions, and text ON TOP
       for (let i = 0; i < entities.length; i++) {
         const e = entities[i];
         if (e.type === 'hatch') continue;
+        // Hide stale text entity while live-rotated preview is shown for inline editing
+        if (curTextOv && curTextOv.mode === 'text' && curTextOv.editEntityId === e.id) continue;
         const layer = layerMap.get(e.layerId);
         if (layer && !layer.visible) continue;
 
@@ -348,6 +359,62 @@ export const CadCanvas = memo(
         if (drawGrips && isSel) {
           selEntities.push(target);
         }
+      }
+
+      // Live rotating text preview + watch anchor ring while inline Text box is open
+      if (curTextOv && curTextOv.mode === 'text') {
+        const degNorm =
+          typeof curTextOv.rotationDeg === 'number' && Number.isFinite(curTextOv.rotationDeg)
+            ? ((Math.round(curTextOv.rotationDeg) % 360) + 360) % 360
+            : 0;
+        const previewTextEnt: CadEntity = {
+          id: '__text_overlay_preview__',
+          layerId: curDoc.activeLayerId,
+          type: 'text',
+          x: curTextOv.world.x,
+          y: curTextOv.world.y,
+          text: curTextOv.value || 'TEXT',
+          height: Math.max(0.5, Number.isFinite(curTextOv.height) ? curTextOv.height : 12),
+          rotation: degToRad(degNorm),
+          align: 'left',
+          ...(curTextOv.color ? { color: curTextOv.color } : {}),
+        };
+        const activeLayer = layerMap.get(curDoc.activeLayerId);
+        renderEntity(ctx, previewTextEnt, activeLayer, curVp, {
+          selected: true,
+          showLineWeight: curSettings.showLineWeight,
+          paperLight: curSettings.paperLight,
+          unitLabel: curDoc.unit,
+          dimStyle: curSettings.dimStyle,
+        });
+        // Watch-hand pivot & mini dial around text anchor
+        const anchorS = worldToScreen(curTextOv.world, curVp);
+        const dialR = Math.max(22, Math.min(54, previewTextEnt.height * curVp.zoom * 1.4));
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(anchorS.x, anchorS.y, dialR, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        if (degNorm > 0) {
+          ctx.beginPath();
+          ctx.arc(anchorS.x, anchorS.y, dialR * 0.55, 0, -degToRad(degNorm), true);
+          ctx.strokeStyle = '#22C55E';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        }
+        const handRad = -degToRad(degNorm);
+        ctx.beginPath();
+        ctx.moveTo(anchorS.x, anchorS.y);
+        ctx.lineTo(anchorS.x + Math.cos(handRad) * dialR, anchorS.y + Math.sin(handRad) * dialR);
+        ctx.strokeStyle = '#22C55E';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#38BDF8';
+        ctx.beginPath();
+        ctx.arc(anchorS.x, anchorS.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
 
       if (selEntities.length > 0) {
@@ -1425,7 +1492,7 @@ export const CadCanvas = memo(
           if (!guardWritable()) return false;
           const sp = worldToScreen(pt, vpRef.current);
           const smartHeight = Math.max(1, Math.round((18 / vpRef.current.zoom) * 10) / 10);
-          setTextOverlay({ screen: sp, world: pt, value: '', height: smartHeight, mode: 'text' });
+          setTextOverlay({ screen: sp, world: pt, value: '', height: smartHeight, rotationDeg: 0, mode: 'text' });
           return true;
         }
 
@@ -2320,22 +2387,28 @@ export const CadCanvas = memo(
           return true;
         };
         const selSet = selIdsNow.length > 4 ? new Set(selIdsNow) : null;
-        for (let i = 0; i < entities.length; i++) {
-          const ent = entities[i];
-          if (selSet ? !selSet.has(ent.id) : !selIdsNow.includes(ent.id)) continue;
-          if (!isLayerWritable(ent.layerId)) continue;
-          const grips = getEntityGrips(ent);
-          for (let gi = 0; gi < grips.length; gi++) {
-            const g = grips[gi];
-            if (Math.hypot(rawWorld.x - g.point.x, rawWorld.y - g.point.y) <= tolGrip) {
-              activeGripRef.current = {
-                entityId: ent.id,
-                gripId: g.gripId,
-                original: ent,
-                previewEntity: ent,
-              };
-              drawFrame();
-              return;
+        // Prioritize rotate handles first with a generous hit radius so small text always rotates cleanly
+        for (let pass = 0; pass < 2; pass++) {
+          for (let i = 0; i < entities.length; i++) {
+            const ent = entities[i];
+            if (selSet ? !selSet.has(ent.id) : !selIdsNow.includes(ent.id)) continue;
+            if (!isLayerWritable(ent.layerId)) continue;
+            const grips = getEntityGrips(ent);
+            for (let gi = 0; gi < grips.length; gi++) {
+              const g = grips[gi];
+              const isRot = g.kind === 'rotate';
+              if ((pass === 0) !== isRot) continue;
+              const hitR = isRot ? 14 / vpRef.current.zoom : tolGrip;
+              if (Math.hypot(rawWorld.x - g.point.x, rawWorld.y - g.point.y) <= hitR) {
+                activeGripRef.current = {
+                  entityId: ent.id,
+                  gripId: g.gripId,
+                  original: ent,
+                  previewEntity: ent,
+                };
+                drawFrame();
+                return;
+              }
             }
           }
         }
@@ -2437,7 +2510,10 @@ export const CadCanvas = memo(
       lastRawWorldRef.current = rawWorld;
 
       if (activeGripRef.current) {
-        const smart = computeSmartWorldPoint(rawWorld);
+        const isRotGrip = activeGripRef.current.gripId === 'rot';
+        const smart = isRotGrip
+          ? { pt: rawWorld, snap: null, polarGuide: null }
+          : computeSmartWorldPoint(rawWorld);
         activeGripRef.current.previewEntity = applyGripDrag(
           activeGripRef.current.original,
           activeGripRef.current.gripId,
@@ -2624,11 +2700,13 @@ export const CadCanvas = memo(
       const hit = hitTestEntity(rawWorld, getUnlockedVisibleEntities(), tolWorld);
       if (hit && t === 'select') {
         if (hit.type === 'text') {
+          const degNorm = Math.round(((radToDeg(hit.rotation) % 360) + 360) % 360);
           setTextOverlay({
             screen: pos,
             world: { x: hit.x, y: hit.y },
             value: hit.text,
             height: hit.height,
+            rotationDeg: degNorm,
             color: hit.color,
             mode: 'text',
             editEntityId: hit.id,
@@ -2673,12 +2751,24 @@ export const CadCanvas = memo(
       const val = textOverlay.value.trim();
       const safeHeight = Math.max(0.5, Number.isFinite(textOverlay.height) ? textOverlay.height : 12);
 
+      const safeRotDeg =
+        typeof textOverlay.rotationDeg === 'number' && Number.isFinite(textOverlay.rotationDeg)
+          ? ((textOverlay.rotationDeg % 360) + 360) % 360
+          : 0;
+      const safeRotRad = degToRad(safeRotDeg);
+
       if (textOverlay.editEntityId) {
         const targetId = textOverlay.editEntityId;
         const nextEntities = docRef.current.entities.map((ent) => {
           if (ent.id !== targetId) return ent;
           if (ent.type === 'text' && val) {
-            return { ...ent, text: val, height: safeHeight, ...(textOverlay.color ? { color: textOverlay.color } : {}) };
+            return {
+              ...ent,
+              text: val,
+              height: safeHeight,
+              rotation: safeRotRad,
+              ...(textOverlay.color ? { color: textOverlay.color } : {}),
+            };
           }
           if (ent.type === 'leader' && val) {
             return { ...ent, text: val, textHeight: safeHeight, ...(textOverlay.color ? { color: textOverlay.color } : {}) };
@@ -2722,11 +2812,11 @@ export const CadCanvas = memo(
             y: textOverlay.world.y,
             text: val,
             height: safeHeight,
-            rotation: 0,
+            rotation: safeRotRad,
             align: 'left',
             ...(textOverlay.color ? { color: textOverlay.color } : {}),
           };
-          onCommitEntities([...docRef.current.entities, ent], `Text "${val}" added`);
+          onCommitEntities([...docRef.current.entities, ent], `Text "${val}" added${safeRotDeg ? ` (${Math.round(safeRotDeg)}°)` : ''}`);
         }
       }
       setTextOverlay(null);
@@ -3141,8 +3231,8 @@ export const CadCanvas = memo(
             onPointerDown={(e) => e.stopPropagation()}
             className="absolute z-40 flex flex-wrap items-center gap-1.5 max-w-[92vw] bg-[#1B2129] border border-[#0EA5E9] rounded-[3px] shadow-2xl p-1.5"
             style={{
-              left: Math.min(Math.max(8, textOverlay.screen.x), Math.max(8, sizeRef.current.w - 430)),
-              top: Math.min(Math.max(8, textOverlay.screen.y), Math.max(8, sizeRef.current.h - 56)),
+              left: Math.min(Math.max(8, textOverlay.screen.x), Math.max(8, sizeRef.current.w - 480)),
+              top: Math.min(Math.max(8, textOverlay.screen.y + 42), Math.max(8, sizeRef.current.h - 92)),
             }}
           >
             <input
@@ -3186,6 +3276,72 @@ export const CadCanvas = memo(
                 className="w-12 bg-[#0F1318] border border-[#334155] rounded-[2px] px-1 py-1 text-[11px] font-mono text-white focus:outline-none"
               />
             </label>
+            {textOverlay.mode === 'text' && (
+              <div className="flex items-center gap-1" title="Rotate text in 1° steps (0°–359°)">
+                <span className="text-[10px] text-[#94A3B8]">Angle</span>
+                <button
+                  type="button"
+                  title="Rotate -1°"
+                  onClick={() => {
+                    const cur = Math.round(textOverlay.rotationDeg ?? 0);
+                    setTextOverlay({ ...textOverlay, rotationDeg: (((cur - 1) % 360) + 360) % 360 });
+                  }}
+                  className="px-1 py-0.5 rounded-[2px] text-[10px] font-mono bg-[#0F1318] border border-[#334155] text-[#CBD5E1] hover:border-[#38BDF8] cursor-pointer"
+                >
+                  −1°
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  max={359}
+                  step={1}
+                  value={Math.round((((textOverlay.rotationDeg ?? 0) % 360) + 360) % 360) % 360}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) setTextOverlay({ ...textOverlay, rotationDeg: ((Math.round(n) % 360) + 360) % 360 });
+                  }}
+                  className="w-12 bg-[#0F1318] border border-[#334155] rounded-[2px] px-1 py-1 text-[11px] font-mono text-white text-center focus:outline-none"
+                />
+                <button
+                  type="button"
+                  title="Rotate +1°"
+                  onClick={() => {
+                    const cur = Math.round(textOverlay.rotationDeg ?? 0);
+                    setTextOverlay({ ...textOverlay, rotationDeg: (((cur + 1) % 360) + 360) % 360 });
+                  }}
+                  className="px-1 py-0.5 rounded-[2px] text-[10px] font-mono bg-[#0F1318] border border-[#334155] text-[#CBD5E1] hover:border-[#38BDF8] cursor-pointer"
+                >
+                  +1°
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={360}
+                  step={1}
+                  value={Math.round((((textOverlay.rotationDeg ?? 0) % 360) + 360) % 360) % 360}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) setTextOverlay({ ...textOverlay, rotationDeg: n % 360 });
+                  }}
+                  title="Drag to rotate text smoothly (1°–360°)"
+                  className="w-24 accent-[#22C55E] cursor-pointer"
+                />
+                {[0, 90, 180, 270].map((deg) => (
+                  <button
+                    key={deg}
+                    type="button"
+                    onClick={() => setTextOverlay({ ...textOverlay, rotationDeg: deg })}
+                    className={`px-1 py-0.5 rounded-[2px] text-[10px] font-mono border cursor-pointer ${
+                      Math.round((((textOverlay.rotationDeg ?? 0) % 360) + 360) % 360) % 360 === deg
+                        ? 'bg-[#0EA5E9] border-[#38BDF8] text-white'
+                        : 'bg-[#0F1318] border-[#334155] text-[#CBD5E1] hover:border-[#38BDF8]'
+                    }`}
+                  >
+                    {deg}°
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex items-center gap-1" title="Text color (20 colors)">
               <div className="grid grid-cols-10 gap-0.5">
                 {CAD_COLORS.map((c) => (

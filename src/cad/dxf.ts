@@ -522,11 +522,16 @@ export function exportToSVG(doc: CadDocument, paperLight = false): string {
         body.push(`<path d="M ${formatNumber(x1)} ${formatNumber(y1)} A ${formatNumber(e.r)} ${formatNumber(e.r)} 0 ${largeArc} 0 ${formatNumber(x2)} ${formatNumber(y2)}" ${baseStyle}/>`);
         break;
       }
-      case 'text':
+      case 'text': {
+        const tx = formatNumber(e.x);
+        const ty = formatNumber(sy(e.y));
+        const rotDeg = formatNumber(-radToDeg(e.rotation), 2);
+        const transformAttr = Math.abs(e.rotation) > 1e-4 ? ` transform="rotate(${rotDeg} ${tx} ${ty})"` : '';
         body.push(
-          `<text x="${formatNumber(e.x)}" y="${formatNumber(sy(e.y))}" fill="${color}" font-family="IBM Plex Mono, monospace" font-size="${formatNumber(e.height)}" text-anchor="${e.align === 'center' ? 'middle' : e.align === 'right' ? 'end' : 'start'}">${escapeXml(e.text)}</text>`
+          `<text x="${tx}" y="${ty}"${transformAttr} fill="${color}" font-family="IBM Plex Mono, monospace" font-size="${formatNumber(e.height)}" text-anchor="${e.align === 'center' ? 'middle' : e.align === 'right' ? 'end' : 'start'}">${escapeXml(e.text)}</text>`
         );
         break;
+      }
       case 'dimension': {
         const g = getDimensionGeometry(e);
         const dimLabel = e.textOverride ?? `${formatNumber(g.value, 2)} ${doc.unit}`;

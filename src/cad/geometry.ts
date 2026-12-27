@@ -440,13 +440,26 @@ export function getEntityBBox(entity: CadEntity): BoundingBox {
       return { minX: entity.x, minY: entity.y, maxX: entity.x, maxY: entity.y };
     case 'text': {
       const approxW = Math.max(entity.height, entity.text.length * entity.height * 0.62);
-      const xStart =
-        entity.align === 'center' ? entity.x - approxW / 2 : entity.align === 'right' ? entity.x - approxW : entity.x;
+      const localMinX =
+        entity.align === 'center' ? -approxW / 2 : entity.align === 'right' ? -approxW : 0;
+      const localMaxX = localMinX + approxW;
+      const localMaxY = entity.height * 1.15;
+      const cosR = Math.cos(entity.rotation);
+      const sinR = Math.sin(entity.rotation);
+      const corners = [
+        { x: localMinX, y: 0 },
+        { x: localMaxX, y: 0 },
+        { x: localMaxX, y: localMaxY },
+        { x: localMinX, y: localMaxY },
+      ].map((c) => ({
+        x: entity.x + c.x * cosR - c.y * sinR,
+        y: entity.y + c.x * sinR + c.y * cosR,
+      }));
       return {
-        minX: xStart,
-        minY: entity.y,
-        maxX: xStart + approxW,
-        maxY: entity.y + entity.height * 1.15,
+        minX: Math.min(...corners.map((c) => c.x)),
+        minY: Math.min(...corners.map((c) => c.y)),
+        maxX: Math.max(...corners.map((c) => c.x)),
+        maxY: Math.max(...corners.map((c) => c.y)),
       };
     }
     case 'dimension':
@@ -574,10 +587,20 @@ export function distanceToEntity(p: Point2D, entity: CadEntity): number {
     case 'point':
       return Math.hypot(p.x - entity.x, p.y - entity.y);
     case 'text': {
-      const b = getEntityBBox(entity);
-      const cx = Math.max(b.minX, Math.min(p.x, b.maxX));
-      const cy = Math.max(b.minY, Math.min(p.y, b.maxY));
-      return Math.hypot(p.x - cx, p.y - cy);
+      const approxW = Math.max(entity.height, entity.text.length * entity.height * 0.62);
+      const localMinX =
+        entity.align === 'center' ? -approxW / 2 : entity.align === 'right' ? -approxW : 0;
+      const localMaxX = localMinX + approxW;
+      const localMaxY = entity.height * 1.15;
+      const dx = p.x - entity.x;
+      const dy = p.y - entity.y;
+      const cosR = Math.cos(-entity.rotation);
+      const sinR = Math.sin(-entity.rotation);
+      const lx = dx * cosR - dy * sinR;
+      const ly = dx * sinR + dy * cosR;
+      const cx = Math.max(localMinX, Math.min(lx, localMaxX));
+      const cy = Math.max(0, Math.min(ly, localMaxY));
+      return Math.hypot(lx - cx, ly - cy);
     }
     case 'hatch': {
       const b = getEntityBBox(entity);
@@ -1482,8 +1505,22 @@ export function getEntityGrips(entity: CadEntity): GripHandle[] {
         { entityId: entity.id, gripId: 'ry', point: { x: entity.cx - entity.ry * Math.sin(entity.rotation), y: entity.cy + entity.ry * Math.cos(entity.rotation) }, kind: 'radius' },
       ];
     case 'point':
-    case 'text':
       return [{ entityId: entity.id, gripId: 'p', point: { x: entity.x, y: entity.y }, kind: 'center' }];
+    case 'text': {
+      const approxW = Math.max(entity.height, entity.text.length * entity.height * 0.62);
+      const handleDist =
+        entity.align === 'center'
+          ? approxW * 0.5 + entity.height * 1.5
+          : approxW + entity.height * 1.5;
+      const rotPt = {
+        x: entity.x + Math.cos(entity.rotation) * handleDist,
+        y: entity.y + Math.sin(entity.rotation) * handleDist,
+      };
+      return [
+        { entityId: entity.id, gripId: 'p', point: { x: entity.x, y: entity.y }, kind: 'center' },
+        { entityId: entity.id, gripId: 'rot', point: rotPt, kind: 'rotate' },
+      ];
+    }
     case 'dimension':
       return [
         { entityId: entity.id, gripId: 'p1', point: { x: entity.x1, y: entity.y1 }, kind: 'endpoint' },
@@ -1586,8 +1623,19 @@ export function applyGripDrag(entity: CadEntity, gripId: string, newPt: Point2D)
       return entity;
     }
     case 'point':
-    case 'text':
       return { ...entity, x: newPt.x, y: newPt.y };
+    case 'text': {
+      if (gripId === 'rot') {
+        const dx = newPt.x - entity.x;
+        const dy = newPt.y - entity.y;
+        if (Math.hypot(dx, dy) < EPS) return entity;
+        // Watch-style exact 1-degree step rotation (0°–359°)
+        const rawDeg = radToDeg(normalizeAngle(Math.atan2(dy, dx)));
+        const steppedDeg = Math.round(rawDeg) % 360;
+        return { ...entity, rotation: degToRad(steppedDeg) };
+      }
+      return { ...entity, x: newPt.x, y: newPt.y };
+    }
     case 'dimension': {
       if (gripId === 'p1') return { ...entity, x1: newPt.x, y1: newPt.y };
       if (gripId === 'p2') return { ...entity, x2: newPt.x, y2: newPt.y };

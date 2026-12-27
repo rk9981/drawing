@@ -680,16 +680,87 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                             label="Height"
                             value={single.height}
                             onChange={(v) =>
-                              onUpdateEntities([single.id], (e) => (e.type === 'text' ? { ...e, height: Math.max(1, v) } : e))
+                              onUpdateEntities([single.id], (e) => (e.type === 'text' ? { ...e, height: Math.max(0.5, v) } : e))
                             }
                           />
                           <NumField
                             label="Angle °"
-                            value={radToDeg(single.rotation)}
+                            value={Math.round((((radToDeg(single.rotation) % 360) + 360) % 360) * 10) / 10}
                             onChange={(v) =>
-                              onUpdateEntities([single.id], (e) => (e.type === 'text' ? { ...e, rotation: degToRad(v) } : e))
+                              onUpdateEntities([single.id], (e) =>
+                                e.type === 'text' ? { ...e, rotation: degToRad(((v % 360) + 360) % 360) } : e
+                              )
                             }
                           />
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              title="Rotate -1°"
+                              onClick={() =>
+                                onUpdateEntities([single.id], (e) => {
+                                  if (e.type !== 'text') return e;
+                                  const cur = Math.round(((radToDeg(e.rotation) % 360) + 360) % 360);
+                                  return { ...e, rotation: degToRad((((cur - 1) % 360) + 360) % 360) };
+                                })
+                              }
+                              className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-mono bg-[#16191E] border border-[#303744] text-[#CBD5E1] hover:border-[#38BDF8] cursor-pointer shrink-0"
+                            >
+                              −1°
+                            </button>
+                            <input
+                              type="range"
+                              min={0}
+                              max={359}
+                              step={1}
+                              value={Math.round(((radToDeg(single.rotation) % 360) + 360) % 360) % 360}
+                              onChange={(ev) =>
+                                onUpdateEntities([single.id], (e) =>
+                                  e.type === 'text' ? { ...e, rotation: degToRad(Number(ev.target.value)) } : e
+                                )
+                              }
+                              className="flex-1 min-w-0 accent-[#0EA5E9] cursor-pointer"
+                              title="Rotate text in 1° steps (0°–359°)"
+                            />
+                            <button
+                              type="button"
+                              title="Rotate +1°"
+                              onClick={() =>
+                                onUpdateEntities([single.id], (e) => {
+                                  if (e.type !== 'text') return e;
+                                  const cur = Math.round(((radToDeg(e.rotation) % 360) + 360) % 360);
+                                  return { ...e, rotation: degToRad((((cur + 1) % 360) + 360) % 360) };
+                                })
+                              }
+                              className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-mono bg-[#16191E] border border-[#303744] text-[#CBD5E1] hover:border-[#38BDF8] cursor-pointer shrink-0"
+                            >
+                              +1°
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {[0, 45, 90, 180, 270].map((deg) => {
+                              const curDeg = Math.round(((radToDeg(single.rotation) % 360) + 360) % 360) % 360;
+                              return (
+                                <button
+                                  key={deg}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateEntities([single.id], (e) =>
+                                      e.type === 'text' ? { ...e, rotation: degToRad(deg) } : e
+                                    )
+                                  }
+                                  className={`py-0.5 rounded-[2px] text-[10px] font-mono border cursor-pointer ${
+                                    curDeg === deg
+                                      ? 'bg-[#0EA5E9] border-[#38BDF8] text-white'
+                                      : 'bg-[#16191E] border-[#303744] text-[#CBD5E1] hover:border-[#38BDF8]'
+                                  }`}
+                                >
+                                  {deg}°
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
                     )}

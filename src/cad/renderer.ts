@@ -1219,6 +1219,98 @@ export function renderGrips(
       const s = worldToScreen(g.point, vp);
       const isActive = activeGrip && activeGrip.entityId === g.entityId && activeGrip.gripId === g.gripId;
       const size = isActive ? 9 : 7;
+      if (g.kind === 'rotate') {
+        const anchorGrip = grips[0];
+        if (anchorGrip) {
+          const sa = worldToScreen(anchorGrip.point, vp);
+          const handR = Math.hypot(s.x - sa.x, s.y - sa.y);
+
+          // Watch-dial protractor ring with ticks & swept arc while actively rotating
+          if (e.type === 'text' && isActive && handR > 8) {
+            const curDeg = Math.round(((radToDeg(e.rotation) % 360) + 360) % 360) % 360;
+            ctx.save();
+            // Outer watch ring
+            ctx.beginPath();
+            ctx.arc(sa.x, sa.y, handR, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+
+            // Swept angle arc from 0° to current angle (CCW math angle = clockwise on flipped Y)
+            if (curDeg > 0) {
+              ctx.beginPath();
+              ctx.arc(sa.x, sa.y, Math.max(12, handR * 0.42), 0, -degToRad(curDeg), true);
+              ctx.strokeStyle = '#22C55E';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
+
+            // Watch dial ticks: 5° minor, 15° medium, 90° major
+            for (let d = 0; d < 360; d += 5) {
+              const rad = -degToRad(d);
+              const isMajor = d % 90 === 0;
+              const isMed = d % 15 === 0;
+              const tickLen = isMajor ? 9 : isMed ? 6 : 3;
+              const innerR = Math.max(2, handR - tickLen);
+              ctx.beginPath();
+              ctx.moveTo(sa.x + Math.cos(rad) * innerR, sa.y + Math.sin(rad) * innerR);
+              ctx.lineTo(sa.x + Math.cos(rad) * handR, sa.y + Math.sin(rad) * handR);
+              ctx.strokeStyle = isMajor ? '#38BDF8' : isMed ? 'rgba(148, 163, 184, 0.8)' : 'rgba(148, 163, 184, 0.35)';
+              ctx.lineWidth = isMajor ? 1.5 : 1;
+              ctx.stroke();
+            }
+
+            // Cardinal labels (0°, 90°, 180°, 270°)
+            ctx.font = '600 9px "IBM Plex Mono", monospace';
+            ctx.fillStyle = '#94A3B8';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            for (const q of [0, 90, 180, 270]) {
+              const rad = -degToRad(q);
+              const lr = handR + 13;
+              ctx.fillText(`${q}°`, sa.x + Math.cos(rad) * lr, sa.y + Math.sin(rad) * lr);
+            }
+            ctx.restore();
+          }
+
+          // Watch-hand pointer line
+          ctx.save();
+          if (!isActive) ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = isActive ? '#F43F5E' : '#22C55E';
+          ctx.lineWidth = isActive ? 1.75 : 1.25;
+          ctx.beginPath();
+          ctx.moveTo(sa.x, sa.y);
+          ctx.lineTo(s.x, s.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+        const hr = isActive ? 6.5 : 5.5;
+        ctx.fillStyle = isActive ? '#F43F5E' : '#22C55E';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, hr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (e.type === 'text' && isActive) {
+          const deg = Math.round(((radToDeg(e.rotation) % 360) + 360) % 360) % 360;
+          const lbl = `${deg}°`;
+          ctx.save();
+          ctx.font = '700 11px "IBM Plex Mono", monospace';
+          const tw = ctx.measureText(lbl).width;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+          ctx.strokeStyle = '#22C55E';
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(s.x + 12, s.y - 20, tw + 12, 20);
+          ctx.strokeRect(s.x + 12, s.y - 20, tw + 12, 20);
+          ctx.fillStyle = '#86EFAC';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, s.x + 18, s.y - 10);
+          ctx.restore();
+        }
+        continue;
+      }
       ctx.fillStyle = isActive ? '#F43F5E' : '#0EA5E9';
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 1;
