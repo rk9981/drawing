@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(56,189,248,0.10)" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B111A"/>
+      <stop offset="100%" stop-color="#132033"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <rect x="44" y="44" width="1112" height="542" rx="14" fill="none" stroke="rgba(56,189,248,0.35)" stroke-width="2"/>
+  <g transform="translate(88, 130)">
+    <rect width="92" height="92" rx="18" fill="#0F172A" stroke="#38BDF8" stroke-width="2.5"/>
+    <path d="M22 70 L22 22 L70 70 Z" fill="rgba(14,165,233,0.2)" stroke="#38BDF8" stroke-width="4" stroke-linejoin="round"/>
+    <circle cx="22" cy="22" r="4" fill="#38BDF8"/>
+    <circle cx="22" cy="70" r="4" fill="#38BDF8"/>
+    <circle cx="70" cy="70" r="4" fill="#38BDF8"/>
+  </g>
+  <text x="88" y="305" fill="#F8FAFC" font-family="system-ui, -apple-system, sans-serif" font-size="76" font-weight="800" letter-spacing="-1.5">DraftLine CAD</text>
+  <text x="88" y="365" fill="#38BDF8" font-family="system-ui, -apple-system, sans-serif" font-size="30" font-weight="600">Precision 2D Online Drafting &amp; Blueprint Studio</text>
+  <text x="88" y="425" fill="#94A3B8" font-family="system-ui, -apple-system, sans-serif" font-size="22">Layers • Object Snaps • Ortho &amp; Polar • Aligned Dimensions • 360° Text • DXF / PDF / SVG / PNG</text>
+  <g transform="translate(88, 480)">
+    <rect width="290" height="52" rx="6" fill="#0EA5E9"/>
+    <text x="145" y="34" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="700" text-anchor="middle">Draw Directly in Browser</text>
+  </g>
+  <g transform="translate(820, 145)" opacity="0.9">
+    <rect x="0" y="0" width="290" height="290" rx="8" fill="rgba(15,23,42,0.72)" stroke="#38BDF8" stroke-width="2"/>
+    <line x1="35" y1="225" x2="255" y2="225" stroke="#4ADE80" stroke-width="2"/>
+    <line x1="35" y1="225" x2="35" y2="55" stroke="#4ADE80" stroke-width="2"/>
+    <path d="M 35 120 L 185 120 L 185 225" fill="none" stroke="#E2E8F0" stroke-width="2.5"/>
+    <circle cx="185" cy="120" r="46" fill="none" stroke="#38BDF8" stroke-width="2" stroke-dasharray="6 4"/>
+    <line x1="35" y1="252" x2="185" y2="252" stroke="#FACC15" stroke-width="1.5"/>
+    <text x="110" y="272" fill="#FACC15" font-family="monospace" font-size="16" font-weight="700" text-anchor="middle">1.35 m</text>
+  </g>
+</svg>

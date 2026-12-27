@@ -6,6 +6,8 @@ import {
   type LocalUser,
 } from '../auth/localAuth';
 
+import type { LegalTab } from './LegalModal';
+
 export type AuthTab = 'login' | 'register';
 
 interface AuthModalProps {
@@ -14,6 +16,7 @@ interface AuthModalProps {
   required?: boolean;
   inline?: boolean;
   onTabChange?: (tab: AuthTab) => void;
+  onOpenLegal?: (tab: LegalTab) => void;
   onClose: () => void;
   onAuthSuccess: (user: LocalUser, isNewAccount: boolean) => void;
 }
@@ -24,6 +27,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   required = false,
   inline = false,
   onTabChange,
+  onOpenLegal,
   onClose,
   onAuthSuccess,
 }) => {
@@ -317,6 +321,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <p className="text-[10px] text-center text-[#64748B] border-t border-[#334155] pt-2">
             Passwords are hashed with PBKDF2-SHA256 and stored only in this browser.
           </p>
+
+          {onOpenLegal && (
+            <div className="pt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[10px] text-[#94A3B8]">
+              {(
+                [
+                  ['about', 'About'],
+                  ['disclaimer', 'Disclaimer'],
+                  ['privacy', 'Privacy'],
+                  ['terms', 'Terms'],
+                  ['licenses', 'Licenses'],
+                ] as Array<[LegalTab, string]>
+              ).map(([tabKey, label], idx) => (
+                <React.Fragment key={tabKey}>
+                  {idx > 0 && <span className="text-[#475569]">•</span>}
+                  <button
+                    type="button"
+                    onClick={() => onOpenLegal(tabKey)}
+                    className="hover:text-[#38BDF8] hover:underline cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                </React.Fragment>
+              ))}
+              <span className="w-full text-center text-[9.5px] text-[#64748B] pt-0.5">
+                © {new Date().getFullYear()} DraftLine CAD
+              </span>
+            </div>
+          )}
         </form>
       </div>
     </div>

@@ -28,6 +28,7 @@ import { CadCanvas, type CadCanvasHandle } from './components/CadCanvas';
 import { CommandBar, type CommandBarHandle } from './components/CommandBar';
 import { RightInspector, type InspectorTab } from './components/RightInspector';
 import { DimStyleModal } from './components/DimStyleModal';
+import { LegalModal, type LegalTab } from './components/LegalModal';
 import { SaveDrawingModal, type ComputerSaveFormat } from './components/SaveDrawingModal';
 import { SavedLibraryModal } from './components/SavedLibraryModal';
 import { TopRibbon } from './components/TopRibbon';
@@ -131,6 +132,8 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authTab, setAuthTab] = useState<AuthTab>(() => (hasLocalAccounts() ? 'login' : 'register'));
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab>('about');
   const [history, setHistory] = useState<HistoryState>(() => createHistory(buildBlankTemplate()));
   const doc = history.present;
 
@@ -1453,6 +1456,10 @@ export default function App() {
             inline={true}
             initialTab={authTab}
             onTabChange={setAuthTab}
+            onOpenLegal={(t) => {
+              setLegalTab(t);
+              setLegalModalOpen(true);
+            }}
             onClose={() => undefined}
             onAuthSuccess={handleAuthSuccess}
           />
@@ -1515,6 +1522,10 @@ export default function App() {
             settings={settings}
             onUpdateSettings={updateSettings}
             selectedCount={selectedIds.length}
+            onOpenLegal={(t) => {
+              setLegalTab(t);
+              setLegalModalOpen(true);
+            }}
           />
         </>
       )}
@@ -1522,8 +1533,19 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         initialTab={authTab}
+        onOpenLegal={(t) => {
+          setLegalTab(t);
+          setLegalModalOpen(true);
+        }}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
+      />
+
+      <LegalModal
+        open={legalModalOpen}
+        activeTab={legalTab}
+        onTabChange={setLegalTab}
+        onClose={() => setLegalModalOpen(false)}
       />
 
       {currentUser && (

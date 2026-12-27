@@ -1,7 +1,8 @@
 import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Wrench } from 'lucide-react';
+import { ChevronDown, ChevronUp, Info, Wrench } from 'lucide-react';
 import { formatNumber } from '../cad/geometry';
 import type { CommandLogEntry, CommandOption, DraftingSettings, DrawingUnit, Point2D } from '../cad/types';
+import type { LegalTab } from './LegalModal';
 
 export interface CommandBarHandle {
   updateCoords: (pt: Point2D, zoom: number) => void;
@@ -18,6 +19,7 @@ interface CommandBarProps {
   settings: DraftingSettings;
   onUpdateSettings: (patch: Partial<DraftingSettings>) => void;
   selectedCount: number;
+  onOpenLegal?: (tab: LegalTab) => void;
 }
 
 const POLAR_ANGLES = [5, 10, 15, 22.5, 30, 45, 90] as const;
@@ -56,6 +58,7 @@ export const CommandBar = memo(
         settings,
         onUpdateSettings,
         selectedCount,
+        onOpenLegal,
       },
       ref
     ) => {
@@ -499,6 +502,18 @@ export const CommandBar = memo(
                 <option value="in">in</option>
                 <option value="ft">ft</option>
               </select>
+
+              {onOpenLegal && (
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('disclaimer')}
+                  title="About, Disclaimer, Privacy Policy, Terms & Licenses"
+                  className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[2px] bg-[#232933] border border-[#495466] hover:border-[#38BDF8] text-[9.5px] text-[#CBD5E1] hover:text-white cursor-pointer"
+                >
+                  <Info className="w-3 h-3 text-[#38BDF8]" />
+                  <span>Legal</span>
+                </button>
+              )}
             </div>
           </div>
         </footer>
