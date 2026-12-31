@@ -390,8 +390,11 @@ export default function App() {
     setAuthTab((t) => t);
   }, []);
 
+  const authCheckSeqRef = useRef(0);
+
   const handleAuthSuccess = useCallback(
     (user: LocalUser, isNewAccount: boolean) => {
+      const seq = ++authCheckSeqRef.current;
       setCurrentUser(user);
       const nextDoc = loadDocumentForUser(user);
       const link = getActiveSavedLink(user.id);
@@ -428,10 +431,11 @@ export default function App() {
 
       fetch(`/api/payments/check-access?email=${encodeURIComponent(user.email)}`, {
         cache: 'no-store',
+        credentials: 'same-origin',
       })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (!data) return;
+          if (authCheckSeqRef.current !== seq || !data) return;
           if (data.approved) {
             const expiresAt =
               typeof data.expiresAt === 'number'
@@ -462,6 +466,7 @@ export default function App() {
           }
         })
         .catch(() => {
+          if (authCheckSeqRef.current !== seq) return;
           if (!hasValidCache) {
             setPaymentApproved(false);
             setPaymentApprovedAt(null);
@@ -470,7 +475,9 @@ export default function App() {
           }
         })
         .finally(() => {
-          setCheckingPaymentAccess(false);
+          if (authCheckSeqRef.current === seq) {
+            setCheckingPaymentAccess(false);
+          }
         });
     },
     [addLog]
@@ -588,6 +595,7 @@ export default function App() {
   );
 
   const handleLogout = useCallback(() => {
+    authCheckSeqRef.current++;
     logoutLocalAccount();
     setCurrentUser(null);
     setPaymentApproved(false);
