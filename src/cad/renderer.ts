@@ -268,7 +268,7 @@ function getHatchCanvasPattern(
 
   let tw = 32;
   let th = 32;
-  if (pat === 'ansi31' || pat === 'cross') {
+  if (pat === 'ansi31' || pat === 'angle30' || pat === 'cross') {
     tw = dashStyle === 'solid' ? qStep : Math.max(12, Math.min(64, qStep * 2));
     th = dashStyle === 'solid' ? qStep : Math.max(12, Math.min(64, qStep * 2));
   } else if (pat === 'steel') {
@@ -316,7 +316,9 @@ function getHatchCanvasPattern(
   t.lineJoin = 'round';
 
   const applyDash = () => {
-    if (dashStyle === 'dashed') {
+    if (dashStyle === 'dotted') {
+      t.setLineDash([Math.max(0.9, lineWidth * 1.1), Math.max(2.6, Math.min(5.5, qStep * 0.65))]);
+    } else if (dashStyle === 'dashed') {
       t.setLineDash([Math.max(3.5, Math.min(7, qStep * 0.85)), Math.max(2.5, Math.min(5, qStep * 0.55))]);
     } else if (dashStyle === 'dashdot') {
       t.setLineDash([Math.max(5, Math.min(9, qStep * 1.1)), 3, 1.2, 3]);
@@ -325,7 +327,7 @@ function getHatchCanvasPattern(
     }
   };
 
-  if (pat === 'ansi31' || pat === 'cross') {
+  if (pat === 'ansi31' || pat === 'angle30' || pat === 'cross') {
     applyDash();
     const diagStep = dashStyle === 'solid' ? th : qStep;
     t.beginPath();
@@ -779,32 +781,106 @@ export function renderEntity(
         }
       };
 
-      const rawStep = Math.max(2, entity.spacing * vp.zoom);
       const alpha = isGhost ? 0.5 : printMode ? 1.0 : 0.88;
-      const pattern = getHatchCanvasPattern(
-        ctx,
-        entity.pattern,
-        rawStep,
-        strokeColor,
-        alpha,
-        entity.dashStyle ?? 'solid',
-        printMode ? 2.2 : 0.9
-      );
+      const hatchDash = entity.dashStyle ?? 'solid';
+      const hatchLW = printMode ? 2.2 : 0.9;
 
-      ctx.setLineDash([]);
-      if (pattern) {
+      if (entity.pattern === 'ansi31' || entity.pattern === 'angle30') {
+        // Direct clipped parallel lines for exact 45° / 30° angle and exact perpendicular mm spacing
+        const angleDeg = entity.pattern === 'angle30' ? 30 : 45;
+        const angleRad = (angleDeg * Math.PI) / 180;
+        const cosA = Math.cos(angleRad);
+        const sinA = Math.sin(angleRad);
+        // Unit direction vector (dx, dy) upward-right in screen space, normal (nx, ny)
+        const dx = cosA;
+        const dy = -sinA;
+        const nx = sinA;
+        const ny = cosA;
+
+        const corners = [
+          { x: left, y: top },
+          { x: left + w, y: top },
+          { x: left + w, y: top + h },
+          { x: left, y: top + h },
+        ];
+        let minN = Infinity;
+        let maxN = -Infinity;
+        let minD = Infinity;
+        let maxD = -Infinity;
+        for (const c of corners) {
+          const pn = c.x * nx + c.y * ny;
+          const pd = c.x * dx + c.y * dy;
+          if (pn < minN) minN = pn;
+          if (pn > maxN) maxN = pn;
+          if (pd < minD) minD = pd;
+          if (pd > maxD) maxD = pd;
+        }
+        const spanN = maxN - minN;
+        // Exact perpendicular distance between adjacent hatching lines = spacing * vp.zoom
+        let stepPx = Math.max(2, entity.spacing * vp.zoom);
+        const maxLines = 480;
+        if (spanN / stepPx > maxLines) {
+          stepPx = spanN / maxLines;
+        }
+
+        ctx.save();
         traceClipPath();
-        if (typeof DOMMatrix !== 'undefined' && typeof pattern.setTransform === 'function') {
-          pattern.setTransform(new DOMMatrix().translate(left, top));
-          ctx.fillStyle = pattern;
-          ctx.fill();
+        ctx.clip();
+        ctx.strokeStyle = strokeColor;
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = hatchLW;
+        ctx.lineCap = 'round';
+        if (hatchDash === 'dotted') {
+          ctx.setLineDash([Math.max(0.8, hatchLW * 0.9), Math.max(3.0, Math.min(8, Math.max(3.5, stepPx * 0.48)))]);
+        } else if (hatchDash === 'dashed') {
+          ctx.setLineDash([Math.max(4, Math.min(10, stepPx * 0.9)), Math.max(2.5, Math.min(6, stepPx * 0.55))]);
+        } else if (hatchDash === 'dashdot') {
+          ctx.setLineDash([Math.max(5.5, Math.min(12, stepPx * 1.15)), 3, 1.1, 3]);
         } else {
-          ctx.save();
-          ctx.clip();
-          ctx.translate(left, top);
-          ctx.fillStyle = pattern;
-          ctx.fillRect(0, 0, w, h);
-          ctx.restore();
+          ctx.setLineDash([]);
+        }
+
+        const startIdx = Math.floor(minN / stepPx);
+        const endIdx = Math.ceil(maxN / stepPx);
+        ctx.beginPath();
+        for (let k = startIdx; k <= endIdx; k++) {
+          const nVal = k * stepPx;
+          const sx = nVal * nx + (minD - 2) * dx;
+          const sy = nVal * ny + (minD - 2) * dy;
+          const ex = nVal * nx + (maxD + 2) * dx;
+          const ey = nVal * ny + (maxD + 2) * dy;
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const rawStep = Math.max(2, entity.spacing * vp.zoom);
+        const pattern = getHatchCanvasPattern(
+          ctx,
+          entity.pattern,
+          rawStep,
+          strokeColor,
+          alpha,
+          hatchDash,
+          hatchLW
+        );
+
+        ctx.setLineDash([]);
+        if (pattern) {
+          traceClipPath();
+          if (typeof DOMMatrix !== 'undefined' && typeof pattern.setTransform === 'function') {
+            pattern.setTransform(new DOMMatrix().translate(left, top));
+            ctx.fillStyle = pattern;
+            ctx.fill();
+          } else {
+            ctx.save();
+            ctx.clip();
+            ctx.translate(left, top);
+            ctx.fillStyle = pattern;
+            ctx.fillRect(0, 0, w, h);
+            ctx.restore();
+          }
         }
       }
 

@@ -406,6 +406,43 @@ function renderActionPage(opts: {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Native HTTP attachment download for reliable 1-click PDF export inside iframes & browsers
+  app.post(
+    '/api/pdf/download',
+    express.urlencoded({ extended: false, limit: '25mb' }),
+    (req: Request, res: Response) => {
+      const rawName = String(req.body?.filename || 'drawing_A4.pdf');
+      const base =
+        rawName
+          .replace(/\.pdf$/i, '')
+          .replace(/[^a-z0-9_-]+/gi, '_')
+          .slice(0, 64) || 'drawing_A4';
+      const safeFilename = `${base}.pdf`;
+
+      const rawB64 = String(req.body?.pdfBase64 || '')
+        .replace(/^data:application\/pdf;[^,]*base64,/i, '')
+        .replace(/\s+/g, '');
+      if (!rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
+        res.status(400).send('Invalid PDF payload');
+        return;
+      }
+
+      const buf = Buffer.from(rawB64, 'base64');
+      if (buf.length < 16 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        res.status(400).send('Invalid PDF file');
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      res.setHeader('Content-Length', String(buf.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(buf);
+    }
+  );
+
   app.use(express.json({ limit: '64kb' }));
   app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
@@ -449,11 +486,13 @@ async function startServer() {
         !latestPending &&
         items.some((p) => p.userEmail === email && p.status === 'rejected')
     );
+    const utr = latestApproved ? latestApproved.utr : null;
     res.json({
       approved,
       expired,
       rejected,
       hasRecord,
+      utr,
       approvedAt,
       expiresAt,
       daysRemaining: approved ? getDaysRemaining(expiresAt, now) : 0,

@@ -194,6 +194,7 @@ export interface RadialDimensionEntity extends BaseEntity {
 
 export type HatchPattern =
   | 'ansi31'
+  | 'angle30'
   | 'cross'
   | 'horizontal'
   | 'vertical'
@@ -207,10 +208,11 @@ export type HatchPattern =
   | 'dashed'
   | 'dashdot';
 
-export type HatchDashStyle = 'solid' | 'dashed' | 'dashdot';
+export type HatchDashStyle = 'solid' | 'dotted' | 'dashed' | 'dashdot';
 
 export const HATCH_PATTERNS: Array<{ id: HatchPattern; label: string }> = [
   { id: 'ansi31', label: 'Diagonal (45°)' },
+  { id: 'angle30', label: 'Diagonal (30°)' },
   { id: 'cross', label: 'Cross Hatch' },
   { id: 'concrete', label: 'RCC / Concrete' },
   { id: 'granular', label: 'Granular / Gravel' },
@@ -223,6 +225,73 @@ export const HATCH_PATTERNS: Array<{ id: HatchPattern; label: string }> = [
   { id: 'horizontal', label: 'Horizontal' },
   { id: 'vertical', label: 'Vertical' },
   { id: 'dots', label: 'Dots' },
+];
+
+export interface HatchQuickPreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  pattern: HatchPattern;
+  dashStyle: HatchDashStyle;
+  spacing: number;
+  title: string;
+}
+
+export const HATCH_QUICK_PRESETS: HatchQuickPreset[] = [
+  {
+    id: '45_dotted',
+    label: '45° Dotted',
+    shortLabel: '45° Dot',
+    pattern: 'ansi31',
+    dashStyle: 'dotted',
+    spacing: 2,
+    title: '45° dotted hatching lines (2 mm spacing)',
+  },
+  {
+    id: '45_1mm',
+    label: '45° · 1mm',
+    shortLabel: '45° 1mm',
+    pattern: 'ansi31',
+    dashStyle: 'solid',
+    spacing: 1,
+    title: '45° solid hatching lines with 1 mm gap',
+  },
+  {
+    id: '45_2mm',
+    label: '45° · 2mm',
+    shortLabel: '45° 2mm',
+    pattern: 'ansi31',
+    dashStyle: 'solid',
+    spacing: 2,
+    title: '45° solid hatching lines with 2 mm gap',
+  },
+  {
+    id: '30_1mm',
+    label: '30° · 1mm',
+    shortLabel: '30° 1mm',
+    pattern: 'angle30',
+    dashStyle: 'solid',
+    spacing: 1,
+    title: '30° solid hatching lines with 1 mm gap',
+  },
+  {
+    id: '30_2mm',
+    label: '30° · 2mm',
+    shortLabel: '30° 2mm',
+    pattern: 'angle30',
+    dashStyle: 'solid',
+    spacing: 2,
+    title: '30° solid hatching lines with 2 mm gap',
+  },
+  {
+    id: '30_dotted',
+    label: '30° Dotted',
+    shortLabel: '30° Dot',
+    pattern: 'angle30',
+    dashStyle: 'dotted',
+    spacing: 2,
+    title: '30° dotted hatching lines (2 mm spacing)',
+  },
 ];
 
 export interface HatchEntity extends BaseEntity {

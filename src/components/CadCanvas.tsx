@@ -1335,15 +1335,26 @@ export const CadCanvas = memo(
               HATCH_PATTERNS.find((p) => p.id === settingsRef.current.hatchPattern)?.label ??
               settingsRef.current.hatchPattern;
             const styleNote =
-              dashStyle === 'dashed' ? ' (- - -)' : dashStyle === 'dashdot' ? ' (- · -)' : '';
+              dashStyle === 'dotted'
+                ? ' (Dotted)'
+                : dashStyle === 'dashed'
+                  ? ' (- - -)'
+                  : dashStyle === 'dashdot'
+                    ? ' (- · -)'
+                    : '';
+            const gapNote =
+              settingsRef.current.hatchPattern === 'ansi31' ||
+              settingsRef.current.hatchPattern === 'angle30'
+                ? ` · ${settingsRef.current.hatchSpacing}mm`
+                : '';
             onCommitEntities(
               [...curDoc.entities, hatch],
-              `Hatch (${patLabel}${styleNote}) filled inside drawn boundary`
+              `${patLabel}${styleNote}${gapNote} filled inside area`
             );
             scheduleRender();
             return true;
           }
-          onLog('error', 'No closed drawn boundary here — click strictly inside closed lines/shape to hatch.');
+          onLog('error', 'Click inside a rectangle or lines area to fill with hatch / concrete.');
           pointsRef.current = [];
           previewRef.current = { ...previewRef.current, points: [], stage: 0 };
           scheduleRender();

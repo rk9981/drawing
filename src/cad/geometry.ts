@@ -931,7 +931,8 @@ function signedPolygonArea(poly: Point2D[]): number {
 
 function buildPlanarFaceAtPoint(
   pt: Point2D,
-  entities: CadEntity[]
+  entities: CadEntity[],
+  options?: { mergeTol?: number; bridgeGapTol?: number; closeOpenPolylines?: boolean }
 ): { points: Point2D[]; area: number } | null {
   const segs: Segment2D[] = [];
   for (let i = 0; i < entities.length; i++) {
@@ -964,7 +965,7 @@ function buildPlanarFaceAtPoint(
         const b = e.points[j + 1];
         if (dist(a, b) > EPS) segs.push({ a, b });
       }
-      if (e.closed && e.points.length >= 3) {
+      if ((e.closed || options?.closeOpenPolylines) && e.points.length >= 3) {
         const a = e.points[e.points.length - 1];
         const b = e.points[0];
         if (dist(a, b) > EPS) segs.push({ a, b });
@@ -1001,7 +1002,7 @@ function buildPlanarFaceAtPoint(
   }
   const span = Math.max(maxX - minX, maxY - minY, 1);
   if (pt.x <= minX || pt.x >= maxX || pt.y <= minY || pt.y >= maxY) return null;
-  const mergeTol = Math.max(1e-3, Math.min(0.6, span * 0.002));
+  const mergeTol = options?.mergeTol ?? Math.max(1e-3, Math.min(0.6, span * 0.002));
 
   // Precompute segment bboxes and collect split parameters t in [0, 1]
   const splitTs: number[][] = segs.map(() => [0, 1]);
@@ -1077,6 +1078,69 @@ function buildPlanarFaceAtPoint(
       const nextNode = getNode(nextPt);
       addEdge(prevNode, nextNode);
       prevNode = nextNode;
+    }
+  }
+
+  while (adjSets.length < nodes.length) adjSets.push(new Set());
+
+  // Optional gap-bridging pass: connect nearby open endpoints across rectangle/wall gaps
+  const bridgeGapTol = options?.bridgeGapTol ?? 0;
+  if (bridgeGapTol > 0) {
+    const openNodes: number[] = [];
+    for (let i = 0; i < nodes.length; i++) {
+      if (adjSets[i].size === 1) openNodes.push(i);
+    }
+
+    // 1. Greedily bridge shortest pairs of open (degree-1) endpoints within bridgeGapTol
+    const pairs: Array<{ u: number; v: number; d: number }> = [];
+    for (let i = 0; i < openNodes.length; i++) {
+      const u = openNodes[i];
+      for (let j = i + 1; j < openNodes.length; j++) {
+        const v = openNodes[j];
+        if (adjSets[u].has(v)) continue;
+        const d = Math.hypot(nodes[u].x - nodes[v].x, nodes[u].y - nodes[v].y);
+        if (d > EPS && d <= bridgeGapTol) {
+          pairs.push({ u, v, d });
+        }
+      }
+    }
+    pairs.sort((a, b) => a.d - b.d);
+    const bridged = new Set<number>();
+    for (const pair of pairs) {
+      if (bridged.has(pair.u) || bridged.has(pair.v)) continue;
+      addEdge(pair.u, pair.v);
+      bridged.add(pair.u);
+      bridged.add(pair.v);
+    }
+
+    // 2. For any remaining open node near an existing edge interior (T-gap), snap a bridge chord
+    const segBridgeTol = bridgeGapTol * 0.65;
+    for (const u of openNodes) {
+      if (adjSets[u].size >= 2) continue;
+      const p = nodes[u];
+      let bestDist = segBridgeTol;
+      let bestHit: { a: number; b: number; pt: Point2D } | null = null;
+      for (let a = 0; a < nodes.length; a++) {
+        for (const b of adjSets[a]) {
+          if (b <= a || a === u || b === u) continue;
+          const proj = closestPointOnSegment(p, nodes[a], nodes[b]);
+          if (proj.d < bestDist && proj.t > 0.02 && proj.t < 0.98) {
+            bestDist = proj.d;
+            bestHit = { a, b, pt: proj.point };
+          }
+        }
+      }
+      if (bestHit) {
+        const splitIdx = nodes.length;
+        nodes.push(bestHit.pt);
+        adjSets.push(new Set());
+        adjSets[bestHit.a].delete(bestHit.b);
+        adjSets[bestHit.b].delete(bestHit.a);
+        edgeKeys.delete(`${bestHit.a}:${bestHit.b}`);
+        addEdge(bestHit.a, splitIdx);
+        addEdge(splitIdx, bestHit.b);
+        addEdge(u, splitIdx);
+      }
     }
   }
 
@@ -1158,6 +1222,7 @@ function buildPlanarFaceAtPoint(
 /**
  * Finds the tightest closed drawn boundary strictly containing `pt`.
  * Supports individual line loops, split rooms/rectangles, polylines, polygons, arcs, circles, and ellipses.
+ * Automatically bridges small gaps between rectangle/line corners or edges so one click fills the full area.
  * If `preferredEntities` (currently selected entities) form a valid closed boundary around `pt`, prefers that.
  */
 export function findEnclosedHatchBoundary(
@@ -1170,6 +1235,41 @@ export function findEnclosedHatchBoundary(
   dashStyle: HatchDashStyle = 'solid'
 ): CadEntity | null {
   const dashProp = dashStyle === 'solid' ? undefined : dashStyle;
+
+  const makeFaceHatch = (points: Point2D[]): CadEntity | null => {
+    const minX = Math.min(...points.map((p) => p.x));
+    const maxX = Math.max(...points.map((p) => p.x));
+    const minY = Math.min(...points.map((p) => p.y));
+    const maxY = Math.max(...points.map((p) => p.y));
+    if (maxX - minX <= EPS || maxY - minY <= EPS) return null;
+    return {
+      id: createId('ht'),
+      layerId,
+      type: 'hatch',
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+      pattern,
+      spacing,
+      dashStyle: dashProp,
+      shape: 'polygon',
+      points,
+    };
+  };
+
+  const computeSpan = (pool: CadEntity[]): number => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const b = getEntityBBox(pool[i]);
+      if (b.minX < minX) minX = b.minX;
+      if (b.minY < minY) minY = b.minY;
+      if (b.maxX > maxX) maxX = b.maxX;
+      if (b.maxY > maxY) maxY = b.maxY;
+    }
+    return Number.isFinite(minX) ? Math.max(maxX - minX, maxY - minY, 1) : 100;
+  };
+
   const findIn = (pool: CadEntity[]): CadEntity | null => {
     let bestEntity: CadEntity | null = null;
     let bestArea = Infinity;
@@ -1198,33 +1298,69 @@ export function findEnclosedHatchBoundary(
       }
     }
 
-    // 2. Check minimal closed planar face formed by lines / rects / polygons / polylines / arcs
+    // 2. Pass 1: Strict minimal closed planar face
     const face = buildPlanarFaceAtPoint(pt, pool);
     if (face && face.area < bestArea) {
-      const minX = Math.min(...face.points.map((p) => p.x));
-      const maxX = Math.max(...face.points.map((p) => p.x));
-      const minY = Math.min(...face.points.map((p) => p.y));
-      const maxY = Math.max(...face.points.map((p) => p.y));
-      if (maxX - minX > EPS && maxY - minY > EPS) {
+      const h = makeFaceHatch(face.points);
+      if (h) {
         bestArea = face.area;
-        bestEntity = {
-          id: createId('ht'),
-          layerId,
-          type: 'hatch',
-          x: minX,
-          y: minY,
-          width: maxX - minX,
-          height: maxY - minY,
-          pattern,
-          spacing,
-          dashStyle: dashProp,
-          shape: 'polygon',
-          points: face.points,
-        };
+        bestEntity = h;
+      }
+    }
+    if (bestEntity) return bestEntity;
+
+    // 3. Pass 2: Gap-tolerant planar face (bridges corner gaps, T-gaps & mid-edge openings in 1 click)
+    const span = computeSpan(pool);
+    const gapMergeTol = Math.max(0.8, Math.min(8, span * 0.015));
+    const bridgeGapTol = Math.max(10, Math.min(180, span * 0.45));
+    const bridgedFace = buildPlanarFaceAtPoint(pt, pool, {
+      mergeTol: gapMergeTol,
+      bridgeGapTol,
+      closeOpenPolylines: true,
+    });
+    if (bridgedFace) {
+      const h = makeFaceHatch(bridgedFace.points);
+      if (h) return h;
+    }
+
+    // 4. Pass 3: Tightest enclosing rect / polygon / open 3+ vertex polyline containing pt
+    let fallbackEntity: CadEntity | null = null;
+    let fallbackArea = Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const e = pool[i];
+      if (e.type === 'rect') {
+        const minX = Math.min(e.x, e.x + e.width);
+        const maxX = Math.max(e.x, e.x + e.width);
+        const minY = Math.min(e.y, e.y + e.height);
+        const maxY = Math.max(e.y, e.y + e.height);
+        if (pt.x > minX && pt.x < maxX && pt.y > minY && pt.y < maxY) {
+          const area = (maxX - minX) * (maxY - minY);
+          if (area < fallbackArea) {
+            fallbackArea = area;
+            fallbackEntity = createHatchForEntity(e, layerId, pattern, spacing, dashStyle);
+          }
+        }
+      } else if (e.type === 'polygon') {
+        const verts = getPolygonVertices(e);
+        if (isPointInPolygon(pt, verts)) {
+          const area = Math.abs(signedPolygonArea(verts));
+          if (area > EPS && area < fallbackArea) {
+            fallbackArea = area;
+            fallbackEntity = createHatchForEntity(e, layerId, pattern, spacing, dashStyle);
+          }
+        }
+      } else if (e.type === 'polyline' && e.points.length >= 3) {
+        if (isPointInPolygon(pt, e.points)) {
+          const area = Math.abs(signedPolygonArea(e.points));
+          if (area > EPS && area < fallbackArea) {
+            fallbackArea = area;
+            fallbackEntity = createHatchForEntity(e, layerId, pattern, spacing, dashStyle);
+          }
+        }
       }
     }
 
-    return bestEntity;
+    return fallbackEntity;
   };
 
   if (preferredEntities && preferredEntities.length > 0) {

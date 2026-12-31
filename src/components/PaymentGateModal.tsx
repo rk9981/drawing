@@ -35,7 +35,7 @@ interface PaymentGateModalProps {
   user: LocalUser;
   expired?: boolean;
   expiredAt?: number | null;
-  onApproved: (expiresAt?: number | null, approvedAt?: number | null) => void;
+  onApproved: (expiresAt?: number | null, approvedAt?: number | null, utr?: string | null) => void;
   onLogout: () => void;
   onOpenAdmin: () => void;
   onOpenLegal?: (tab: LegalTab) => void;
@@ -142,14 +142,14 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
   }, []);
 
   const triggerUnlock = useCallback(
-    (expiresAt?: number | null, approvedAt?: number | null) => {
+    (expiresAt?: number | null, approvedAt?: number | null, verifiedUtr?: string | null) => {
       savePendingSession(user.email, null);
       setStep('approved');
       if (approvedTimerRef.current) {
         window.clearTimeout(approvedTimerRef.current);
       }
       approvedTimerRef.current = window.setTimeout(() => {
-        onApproved(expiresAt ?? null, approvedAt ?? null);
+        onApproved(expiresAt ?? null, approvedAt ?? null, verifiedUtr ?? null);
       }, 900);
     },
     [onApproved, user.email]
@@ -174,12 +174,13 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
         if (!res.ok) return;
         const data = (await res.json()) as {
           status?: string;
+          utr?: string | null;
           decidedAt?: number | null;
           expired?: boolean;
           expiresAt?: number | null;
         };
         if (data.status === 'approved' && !data.expired) {
-          triggerUnlock(data.expiresAt ?? null, data.decidedAt ?? null);
+          triggerUnlock(data.expiresAt ?? null, data.decidedAt ?? null, data.utr ?? pending.utr);
         } else if (data.status === 'approved' && data.expired) {
           savePendingSession(user.email, null);
           setPending(null);
@@ -224,7 +225,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
         .then((data) => {
           if (cancelled || !data) return;
           if (data.approved) {
-            triggerUnlock(data.expiresAt ?? null, data.approvedAt ?? null);
+            triggerUnlock(data.expiresAt ?? null, data.approvedAt ?? null, data.utr ?? null);
           }
         })
         .catch(() => {

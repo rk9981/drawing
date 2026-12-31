@@ -62,6 +62,7 @@ import {
   CAD_COLORS,
   DIM_FONT_FAMILIES,
   HATCH_PATTERNS,
+  HATCH_QUICK_PRESETS,
   LINE_TYPES,
   LINE_WEIGHTS,
   type BlockId,
@@ -137,6 +138,7 @@ interface TopRibbonProps {
   onToggleFullscreen: () => void;
   currentUser: LocalUser | null;
   paymentApproved?: boolean;
+  paymentUtr?: string | null;
   paymentApprovedAt?: number | null;
   paymentExpiresAt?: number | null;
   paymentExpired?: boolean;
@@ -215,6 +217,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   onToggleFullscreen,
   currentUser,
   paymentApproved = false,
+  paymentUtr = null,
   paymentApprovedAt = null,
   paymentExpiresAt = null,
   paymentExpired = false,
@@ -234,9 +237,11 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const [circleMenuOpen, setCircleMenuOpen] = useState(false);
   const [lineMenuOpen, setLineMenuOpen] = useState(false);
   const [layerMenuOpen, setLayerMenuOpen] = useState(false);
+  const [hatchMenuOpen, setHatchMenuOpen] = useState(false);
   const [circleMenuPos, setCircleMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [lineMenuPos, setLineMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [layerMenuPos, setLayerMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [hatchMenuPos, setHatchMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(docName);
 
@@ -247,6 +252,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const circleMenuRef = useRef<HTMLDivElement>(null);
   const lineMenuRef = useRef<HTMLDivElement>(null);
   const layerMenuRef = useRef<HTMLDivElement>(null);
+  const hatchMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDraftName(docName);
@@ -262,6 +268,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
       if (circleMenuRef.current && !circleMenuRef.current.contains(target)) setCircleMenuOpen(false);
       if (lineMenuRef.current && !lineMenuRef.current.contains(target)) setLineMenuOpen(false);
       if (layerMenuRef.current && !layerMenuRef.current.contains(target)) setLayerMenuOpen(false);
+      if (hatchMenuRef.current && !hatchMenuRef.current.contains(target)) setHatchMenuOpen(false);
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
@@ -468,9 +475,11 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onExportPDF({ paperSize: 'a4', orientation: pdfOrientation });
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setAppMenuOpen(false);
+                    onExportPDF({ paperSize: 'a4', orientation: pdfOrientation });
                   }}
                   className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
                 >
@@ -482,9 +491,11 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onExportPDF({ paperSize: 'a3', orientation: pdfOrientation });
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setAppMenuOpen(false);
+                    onExportPDF({ paperSize: 'a3', orientation: pdfOrientation });
                   }}
                   className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
                 >
@@ -712,6 +723,14 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                             </div>
                           </div>
                           <div className="flex flex-col gap-1.5 text-[11px]">
+                            {paymentUtr && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#94A3B8]">Verified UTR</span>
+                                <span className="font-mono font-semibold text-[#FDE047] select-text">
+                                  {paymentUtr}
+                                </span>
+                              </div>
+                            )}
                             {paidDateStr && (
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[#94A3B8]">Payment Date</span>
@@ -834,7 +853,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
               type="button"
               onClick={() => setOutputMenuOpen((v) => !v)}
               title="Output — download drawing in PDF (A4/A3), DXF, SVG, PNG or JSON"
-              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-[2px] text-[10.5px] font-medium border cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-[2px] text-[10.5px] font-medium border cursor-pointer whitespace-nowrap ${
                 outputMenuOpen
                   ? 'bg-[#1D4ED8] border-[#60A5FA] text-white'
                   : 'bg-[#2C4B72] hover:bg-[#365D8D] border-[#4A90D9] text-white'
@@ -870,9 +889,11 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    onExportPDF({ paperSize: 'a4', orientation: pdfOrientation });
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setOutputMenuOpen(false);
+                    onExportPDF({ paperSize: 'a4', orientation: pdfOrientation });
                   }}
                   className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
                 >
@@ -884,9 +905,11 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onExportPDF({ paperSize: 'a3', orientation: pdfOrientation });
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setOutputMenuOpen(false);
+                    onExportPDF({ paperSize: 'a3', orientation: pdfOrientation });
                   }}
                   className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-[#2C4B72] text-left cursor-pointer"
                 >
@@ -982,7 +1005,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
           <button
             type="button"
             onClick={onToggleFullscreen}
-            title={isFullscreen ? 'Exit Full Screen (Esc)' : 'Full Screen (Maximize)'}
+            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
             className="flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] text-[10.5px] text-[#C5CDD8] hover:bg-[#3A4350] hover:text-white cursor-pointer"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -1025,7 +1048,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
         <button
           type="button"
           onClick={() => onSelectTool('select')}
-          title="Select tool — click objects or drag box (Esc)"
+          title="Select tool — click objects or drag box"
           className={`flex items-center gap-1 px-2.5 h-[19px] rounded-[2px] text-[10.5px] font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
             activeTool === 'select'
               ? 'bg-[#2563EB] border-[#60A5FA] text-white'
@@ -1281,13 +1304,152 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                   icon={<Hexagon className="w-3.5 h-3.5 text-[#E2E8F0]" />}
                   onClick={() => onSelectTool('polygon')}
                 />
-                <MiniBtn
-                  active={activeTool === 'hatch'}
-                  label="Hatch"
-                  shortcut="H"
-                  icon={<Grid className="w-3.5 h-3.5 text-[#94A3B8]" />}
-                  onClick={() => onSelectTool('hatch')}
-                />
+                <div className="relative" ref={hatchMenuRef}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setHatchMenuPos({ left: r.left, top: r.bottom + 2 });
+                      setHatchMenuOpen((v) => !v);
+                      onSelectTool('hatch');
+                    }}
+                    title="Hatch options: 45° Dotted, 45° 1mm/2mm, 30° 1mm/2mm, 30° Dotted, Concrete"
+                    className={`w-full flex items-center gap-1 px-1.5 py-[2px] rounded-[2px] border text-[10.5px] leading-tight cursor-pointer transition-colors whitespace-nowrap ${
+                      activeTool === 'hatch'
+                        ? 'bg-[#2C4B72] border-[#60A5FA] text-white'
+                        : 'border-transparent text-[#CBD5E1] hover:bg-[#3A4554] hover:border-[#5C697C] hover:text-white'
+                    }`}
+                  >
+                    <Grid className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />
+                    <span className="flex-1 text-left">Hatch</span>
+                    <ChevronDown className="w-2.5 h-2.5 text-[#94A3B8] shrink-0" />
+                  </button>
+                  {hatchMenuOpen && hatchMenuPos && (
+                    <div
+                      style={{ left: hatchMenuPos.left, top: hatchMenuPos.top }}
+                      className="fixed w-56 bg-[#2D3540] border border-[#525E71] shadow-2xl py-1 z-[100] text-[11px] text-[#E6EAF0]"
+                    >
+                      <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-[#94A3B8] border-b border-[#404A58]">
+                        Hatch Presets (45° / 30°)
+                      </div>
+                      {HATCH_QUICK_PRESETS.map((preset) => {
+                        const isSelected =
+                          settings.hatchPattern === preset.pattern &&
+                          (settings.hatchDashStyle ?? 'solid') === preset.dashStyle &&
+                          Math.abs(settings.hatchSpacing - preset.spacing) < 0.05;
+                        const is30 = preset.pattern === 'angle30';
+                        const isDot = preset.dashStyle === 'dotted';
+                        const isTight = preset.spacing <= 1;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdateSettings({
+                                hatchPattern: preset.pattern,
+                                hatchDashStyle: preset.dashStyle,
+                                hatchSpacing: preset.spacing,
+                              });
+                              onSelectTool('hatch');
+                              setHatchMenuOpen(false);
+                            }}
+                            title={preset.title}
+                            className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[#2C4B72] text-left cursor-pointer ${
+                              isSelected ? 'bg-[#2C4B72]/70 text-[#38BDF8] font-semibold' : ''
+                            }`}
+                          >
+                            <span className="whitespace-nowrap">{preset.label}</span>
+                            <svg
+                              viewBox="0 0 40 20"
+                              className={`w-10 h-5 rounded-[2px] border border-[#4B5565] bg-[#1E242D] shrink-0 ${
+                                isSelected ? 'text-[#38BDF8]' : 'text-[#E2E8F0]'
+                              }`}
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.2"
+                              strokeLinecap="round"
+                              strokeDasharray={isDot ? '0.9 2.6' : undefined}
+                            >
+                              {is30 ? (
+                                isTight ? (
+                                  <>
+                                    <line x1="-2" y1="8" x2="18" y2="-3.5" />
+                                    <line x1="-2" y1="12" x2="26" y2="-4" />
+                                    <line x1="-2" y1="16" x2="34" y2="-4.5" />
+                                    <line x1="-2" y1="20" x2="42" y2="-5" />
+                                    <line x1="6" y1="21" x2="42" y2="0" />
+                                    <line x1="14" y1="21" x2="42" y2="4.5" />
+                                    <line x1="22" y1="21" x2="42" y2="9.5" />
+                                    <line x1="30" y1="21" x2="42" y2="14" />
+                                  </>
+                                ) : (
+                                  <>
+                                    <line x1="-2" y1="12" x2="26" y2="-4" />
+                                    <line x1="-2" y1="20" x2="42" y2="-5" />
+                                    <line x1="11" y1="21" x2="42" y2="3" />
+                                    <line x1="24" y1="21" x2="42" y2="10.5" />
+                                  </>
+                                )
+                              ) : isTight ? (
+                                <>
+                                  <line x1="-2" y1="8" x2="8" y2="-2" />
+                                  <line x1="-2" y1="13" x2="13" y2="-2" />
+                                  <line x1="-2" y1="18" x2="18" y2="-2" />
+                                  <line x1="0" y1="21" x2="23" y2="-2" />
+                                  <line x1="5" y1="21" x2="28" y2="-2" />
+                                  <line x1="10" y1="21" x2="33" y2="-2" />
+                                  <line x1="15" y1="21" x2="38" y2="-2" />
+                                  <line x1="20" y1="21" x2="42" y2="-1" />
+                                  <line x1="25" y1="21" x2="42" y2="4" />
+                                  <line x1="30" y1="21" x2="42" y2="9" />
+                                  <line x1="35" y1="21" x2="42" y2="14" />
+                                </>
+                              ) : (
+                                <>
+                                  <line x1="-2" y1="10" x2="10" y2="-2" />
+                                  <line x1="-2" y1="18" x2="18" y2="-2" />
+                                  <line x1="3" y1="21" x2="26" y2="-2" />
+                                  <line x1="11" y1="21" x2="34" y2="-2" />
+                                  <line x1="19" y1="21" x2="42" y2="-2" />
+                                  <line x1="27" y1="21" x2="42" y2="6" />
+                                  <line x1="35" y1="21" x2="42" y2="14" />
+                                </>
+                              )}
+                            </svg>
+                          </button>
+                        );
+                      })}
+                      <div className="my-1 border-t border-[#404A58]" />
+                      <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                        Civil Symbols (1-Click Fill)
+                      </div>
+                      {(
+                        [
+                          ['concrete', 'RCC / Concrete', '#FACC15'],
+                          ['sand', 'Sand', '#FB923C'],
+                          ['steel', 'Steel / Metal', '#38BDF8'],
+                          ['cross', 'Cross Hatch', '#A5B4FC'],
+                        ] as Array<[HatchPattern, string, string]>
+                      ).map(([pat, label, col]) => (
+                        <button
+                          key={pat}
+                          type="button"
+                          onClick={() => {
+                            onUpdateSettings({ hatchPattern: pat });
+                            onSelectTool('hatch');
+                            setHatchMenuOpen(false);
+                          }}
+                          className={`w-full px-2.5 py-1 flex items-center justify-between gap-2 hover:bg-[#2C4B72] text-left cursor-pointer ${
+                            settings.hatchPattern === pat ? 'bg-[#2C4B72]/50 font-semibold text-white' : ''
+                          }`}
+                        >
+                          <span>{label}</span>
+                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: col }} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-col justify-center gap-0.5 pl-0.5 border-l border-[#4B5565]/70 ml-0.5">
@@ -2447,6 +2609,37 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
             </Panel>
             <Panel title="Hatch & Civil Symbols">
               <div className="flex items-center gap-2 px-1 h-full">
+                <div className="grid grid-cols-3 gap-1 pr-1.5 border-r border-[#4B5565]">
+                  {HATCH_QUICK_PRESETS.map((preset) => {
+                    const isPresetActive =
+                      activeTool === 'hatch' &&
+                      settings.hatchPattern === preset.pattern &&
+                      (settings.hatchDashStyle ?? 'solid') === preset.dashStyle &&
+                      Math.abs(settings.hatchSpacing - preset.spacing) < 0.05;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings({
+                            hatchPattern: preset.pattern,
+                            hatchDashStyle: preset.dashStyle,
+                            hatchSpacing: preset.spacing,
+                          });
+                          onSelectTool('hatch');
+                        }}
+                        title={preset.title}
+                        className={`h-[24px] px-1.5 rounded-[2px] border text-[9.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                          isPresetActive
+                            ? 'bg-[#0284C7] border-[#38BDF8] text-white'
+                            : 'bg-[#1E293B] hover:bg-[#334155] border-[#475569] text-[#E2E8F0]'
+                        }`}
+                      >
+                        {preset.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
                 <div className="grid grid-cols-5 gap-1">
                   {(
                     [
@@ -2458,8 +2651,8 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                       ['brick', 'Brick'],
                       ['soil', 'Soil'],
                       ['ansi31', 'Diag 45°'],
+                      ['angle30', 'Diag 30°'],
                       ['cross', 'Cross'],
-                      ['dashdot', '- · -'],
                     ] as const
                   ).map(([id, shortLabel]) => {
                     const active = settings.hatchPattern === id && activeTool === 'hatch';
@@ -2501,11 +2694,12 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                         <option key={p.id} value={p.id}>{p.label}</option>
                       ))}
                     </select>
-                    <div className="flex items-center gap-0.5 pl-1 border-l border-[#4B5565]" title="Symbol line style: Solid, Dash-Dash (- - -), or Dash-Dot (- · -)">
+                    <div className="flex items-center gap-0.5 pl-1 border-l border-[#4B5565]" title="Symbol line style: Solid, Dotted, Dash-Dash (- - -), or Dash-Dot (- · -)">
                       {(
                         [
                           ['solid', 'Solid', 'Solid lines'],
-                          ['dashed', '- - -', 'Dash-Dash symbol (- - -)'],
+                          ['dotted', '···', 'Dotted line'],
+                          ['dashed', '- -', 'Dash-Dash symbol (- - -)'],
                           ['dashdot', '-·-', 'Dash-Dot symbol (- · -)'],
                         ] as Array<[HatchDashStyle, string, string]>
                       ).map(([styleId, label, title]) => {

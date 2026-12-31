@@ -134,6 +134,7 @@ function getVerifiedPayKey(email: string): string {
 }
 
 interface VerifiedPaymentRecord {
+  utr?: string | null;
   approvedAt: number;
   expiresAt: number;
 }
@@ -145,6 +146,7 @@ function readVerifiedPayment(email: string): VerifiedPaymentRecord | null {
     const parsed = JSON.parse(raw) as Partial<VerifiedPaymentRecord>;
     if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)) {
       return {
+        utr: typeof parsed.utr === 'string' && parsed.utr ? parsed.utr : null,
         approvedAt:
           typeof parsed.approvedAt === 'number' && Number.isFinite(parsed.approvedAt)
             ? parsed.approvedAt
@@ -181,6 +183,7 @@ export default function App() {
   // (all registered accounts, drafts, and saved folders remain safely preserved).
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(null);
   const [paymentApproved, setPaymentApproved] = useState(false);
+  const [paymentUtr, setPaymentUtr] = useState<string | null>(null);
   const [paymentApprovedAt, setPaymentApprovedAt] = useState<number | null>(null);
   const [paymentExpiresAt, setPaymentExpiresAt] = useState<number | null>(null);
   const [paymentExpired, setPaymentExpired] = useState(false);
@@ -416,6 +419,7 @@ export default function App() {
       if (hasValidCache && cached) {
         clearPendingPaySession(user.email);
         setPaymentApproved(true);
+        setPaymentUtr(cached.utr ?? null);
         setPaymentApprovedAt(cached.approvedAt);
         setPaymentExpiresAt(cached.expiresAt);
         setPaymentExpired(false);
@@ -423,6 +427,7 @@ export default function App() {
         window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
       } else {
         setPaymentApproved(false);
+        setPaymentUtr(null);
         setPaymentApprovedAt(cached?.approvedAt ?? null);
         setPaymentExpiresAt(cached?.expiresAt ?? null);
         setPaymentExpired(Boolean(cached && cached.expiresAt <= Date.now()));
@@ -445,9 +450,12 @@ export default function App() {
               typeof data.approvedAt === 'number'
                 ? data.approvedAt
                 : expiresAt - 30 * 24 * 60 * 60 * 1000;
-            saveVerifiedPayment(user.email, { approvedAt, expiresAt });
+            const verifiedUtr =
+              typeof data.utr === 'string' && data.utr ? data.utr : cached?.utr ?? null;
+            saveVerifiedPayment(user.email, { utr: verifiedUtr, approvedAt, expiresAt });
             clearPendingPaySession(user.email);
             setPaymentApproved(true);
+            setPaymentUtr(verifiedUtr);
             setPaymentApprovedAt(approvedAt);
             setPaymentExpiresAt(expiresAt);
             setPaymentExpired(false);
@@ -455,11 +463,13 @@ export default function App() {
           } else if (data.expired || data.rejected) {
             saveVerifiedPayment(user.email, null);
             setPaymentApproved(false);
+            setPaymentUtr(null);
             setPaymentApprovedAt(typeof data.approvedAt === 'number' ? data.approvedAt : null);
             setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
             setPaymentExpired(Boolean(data.expired));
           } else if (!hasValidCache) {
             setPaymentApproved(false);
+            setPaymentUtr(null);
             setPaymentApprovedAt(null);
             setPaymentExpiresAt(null);
             setPaymentExpired(false);
@@ -469,6 +479,7 @@ export default function App() {
           if (authCheckSeqRef.current !== seq) return;
           if (!hasValidCache) {
             setPaymentApproved(false);
+            setPaymentUtr(null);
             setPaymentApprovedAt(null);
             setPaymentExpiresAt(null);
             setPaymentExpired(false);
@@ -484,7 +495,7 @@ export default function App() {
   );
 
   const handlePaymentApproved = useCallback(
-    (expiresAt?: number | null, approvedAt?: number | null) => {
+    (expiresAt?: number | null, approvedAt?: number | null, verifiedUtr?: string | null) => {
       setPaymentApproved(true);
       setPaymentExpired(false);
       const resolvedExpiry =
@@ -493,10 +504,13 @@ export default function App() {
         typeof approvedAt === 'number'
           ? approvedAt
           : resolvedExpiry - 30 * 24 * 60 * 60 * 1000;
+      const resolvedUtr = verifiedUtr || paymentUtr || null;
+      setPaymentUtr(resolvedUtr);
       setPaymentApprovedAt(resolvedApprovedAt);
       setPaymentExpiresAt(resolvedExpiry);
       if (currentUser) {
         saveVerifiedPayment(currentUser.email, {
+          utr: resolvedUtr,
           approvedAt: resolvedApprovedAt,
           expiresAt: resolvedExpiry,
         });
@@ -508,7 +522,7 @@ export default function App() {
       addLog('info', `₹1 payment confirmed. Access valid for 30 days (until ${tillStr}).`);
       window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
     },
-    [addLog, currentUser]
+    [addLog, currentUser, paymentUtr]
   );
 
   // Automatically lock & show the ₹1 QR screen once the 30-day access period completes
@@ -581,10 +595,11 @@ export default function App() {
         item.userEmail.toLowerCase() === currentUser.email.toLowerCase()
       ) {
         if (item.status === 'approved' && !item.isExpired) {
-          handlePaymentApproved(item.expiresAt ?? null, item.decidedAt ?? null);
+          handlePaymentApproved(item.expiresAt ?? null, item.decidedAt ?? null, item.utr);
         } else {
           saveVerifiedPayment(currentUser.email, null);
           setPaymentApproved(false);
+          setPaymentUtr(null);
           setPaymentApprovedAt(typeof item.decidedAt === 'number' ? item.decidedAt : null);
           setPaymentExpiresAt(item.expiresAt ?? null);
           setPaymentExpired(Boolean(item.isExpired));
@@ -599,6 +614,7 @@ export default function App() {
     logoutLocalAccount();
     setCurrentUser(null);
     setPaymentApproved(false);
+    setPaymentUtr(null);
     setPaymentApprovedAt(null);
     setPaymentExpiresAt(null);
     setPaymentExpired(false);
@@ -946,10 +962,18 @@ export default function App() {
     (options?: PdfExportOptions) => {
       const size = options?.paperSize ?? 'a4';
       const orient = options?.orientation ?? 'landscape';
-      const filename = exportDocumentToPDF(doc, settings, { paperSize: size, orientation: orient });
-      addLog('info', `Downloaded ${filename} (${size.toUpperCase()} ${orient})`);
+      try {
+        const filename = exportDocumentToPDF(doc, settings, { paperSize: size, orientation: orient });
+        const msg = `Downloaded ${filename} (${size.toUpperCase()} ${orient})`;
+        addLog('info', msg);
+        showToast(`PDF downloaded: ${filename}`);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'PDF export failed';
+        addLog('error', `PDF download failed: ${reason}`);
+        showToast('PDF download failed — please try again');
+      }
     },
-    [addLog, doc, settings]
+    [addLog, doc, settings, showToast]
   );
 
   const handleExportJSON = useCallback(() => {
@@ -1692,6 +1716,7 @@ export default function App() {
         onToggleFullscreen={handleToggleFullscreen}
         currentUser={currentUser}
         paymentApproved={paymentApproved}
+        paymentUtr={paymentUtr}
         paymentApprovedAt={paymentApprovedAt}
         paymentExpiresAt={paymentExpiresAt}
         paymentExpired={paymentExpired}

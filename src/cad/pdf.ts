@@ -50,8 +50,8 @@ export function exportDocumentToPDF(
   const plotW = pageW - margin * 2 - 4;
   const plotH = pageH - margin * 2 - titleBlockH - 4;
 
-  // High-DPI offscreen canvas (balanced memory for A4 and A3 sheets)
-  const pxPerMm = paperSize === 'a3' ? 8 : 10;
+  // High-DPI offscreen canvas (crisp ~180–200 DPI with fast one-click generation)
+  const pxPerMm = paperSize === 'a3' ? 7 : 8;
   const canvasW = Math.round(plotW * pxPerMm);
   const canvasH = Math.round(plotH * pxPerMm);
   const off = document.createElement('canvas');
@@ -99,13 +99,21 @@ export function exportDocumentToPDF(
       for (let i = 0; i < visible.length; i++) {
         const e = visible[i];
         if (e.type !== 'hatch') continue;
-        renderEntity(ctx, e, layerMap.get(e.layerId), vp, renderOpts);
+        try {
+          renderEntity(ctx, e, layerMap.get(e.layerId), vp, renderOpts);
+        } catch {
+          // Keep exporting remaining entities even if one entity fails
+        }
       }
       // Pass 2: Geometry, dimensions, and text on top
       for (let i = 0; i < visible.length; i++) {
         const e = visible[i];
         if (e.type === 'hatch') continue;
-        renderEntity(ctx, e, layerMap.get(e.layerId), vp, renderOpts);
+        try {
+          renderEntity(ctx, e, layerMap.get(e.layerId), vp, renderOpts);
+        } catch {
+          // Keep exporting remaining entities even if one entity fails
+        }
       }
     } else {
       ctx.fillStyle = '#64748B';
@@ -147,7 +155,8 @@ export function exportDocumentToPDF(
   pdf.setFontSize(paperSize === 'a3' ? 11.5 : 9.5);
   pdf.setFont('helvetica', 'bold');
   const maxTitleChars = Math.max(18, Math.floor((innerW * 0.44) / 2.6));
-  pdf.text(doc.name.slice(0, maxTitleChars), margin + 3, tbY + (paperSize === 'a3' ? 12.5 : 11.5));
+  const titleText = String(doc.name || 'Drawing').slice(0, maxTitleChars);
+  pdf.text(titleText, margin + 3, tbY + (paperSize === 'a3' ? 12.5 : 11.5));
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(paperSize === 'a3' ? 10 : 8.5);
   pdf.text(paperSize.toUpperCase(), col1 + 2.5, tbY + (paperSize === 'a3' ? 12.5 : 11.5));
@@ -156,6 +165,69 @@ export function exportDocumentToPDF(
   pdf.text(new Date().toLocaleDateString(), col4 + 2.5, tbY + (paperSize === 'a3' ? 12.5 : 11.5));
 
   const outName = `${safeName}_${paperSize.toUpperCase()}.pdf`;
-  pdf.save(outName);
+  try {
+    const dataUri = pdf.output('datauristring');
+    const commaIdx = dataUri.indexOf(',');
+    const pdfBase64 = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : '';
+    if (!pdfBase64) throw new Error('Empty PDF payload');
+
+    const frameName = 'draftline_pdf_dl_frame';
+    let iframe = document.getElementById(frameName) as HTMLIFrameElement | null;
+    if (!iframe) {
+      iframe = document.createElement('iframe');
+      iframe.id = frameName;
+      iframe.name = frameName;
+      iframe.style.display = 'none';
+      iframe.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(iframe);
+    }
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '/api/pdf/download';
+    form.target = frameName;
+    form.style.display = 'none';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'hidden';
+    nameInput.name = 'filename';
+    nameInput.value = outName;
+    form.appendChild(nameInput);
+
+    const dataInput = document.createElement('input');
+    dataInput.type = 'hidden';
+    dataInput.name = 'pdfBase64';
+    dataInput.value = pdfBase64;
+    form.appendChild(dataInput);
+
+    document.body.appendChild(form);
+    form.submit();
+    window.setTimeout(() => {
+      try {
+        form.remove();
+      } catch {
+        // Ignore cleanup error
+      }
+    }, 3000);
+  } catch {
+    const blob = pdf.output('blob');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    a.addEventListener('click', (ev) => ev.stopPropagation(), { once: true });
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors
+      }
+    }, 15000);
+  }
   return outName;
 }

@@ -323,12 +323,13 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                   </div>
                   <div className="space-y-1">
                     <span className="text-[10px] text-[#8E99A8] font-medium">Hatch Symbol Style</span>
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="grid grid-cols-4 gap-1">
                       {(
                         [
                           ['solid', 'Solid'],
-                          ['dashed', 'Dash - - -'],
-                          ['dashdot', 'Dash-Dot'],
+                          ['dotted', 'Dotted'],
+                          ['dashed', 'Dash'],
+                          ['dashdot', 'D-Dot'],
                         ] as Array<[HatchDashStyle, string]>
                       ).map(([styleId, label]) => (
                         <button
@@ -817,12 +818,13 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                         </div>
                         <div className="space-y-1">
                           <span className="text-[10px] text-[#8E99A8] font-medium">Symbol Style</span>
-                          <div className="grid grid-cols-3 gap-1">
+                          <div className="grid grid-cols-4 gap-1">
                             {(
                               [
                                 ['solid', 'Solid'],
-                                ['dashed', 'Dash - - -'],
-                                ['dashdot', 'Dash-Dot'],
+                                ['dotted', 'Dotted'],
+                                ['dashed', 'Dash'],
+                                ['dashdot', 'D-Dot'],
                               ] as Array<[HatchDashStyle, string]>
                             ).map(([styleId, label]) => (
                               <button
