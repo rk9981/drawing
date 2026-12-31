@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   ArrowRight,
   Box,
+  CalendarDays,
   ChevronDown,
   Circle,
   CircleDot,
@@ -135,6 +136,10 @@ interface TopRibbonProps {
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   currentUser: LocalUser | null;
+  paymentApproved?: boolean;
+  paymentApprovedAt?: number | null;
+  paymentExpiresAt?: number | null;
+  paymentExpired?: boolean;
   onOpenAuth: (tab: 'login' | 'register') => void;
   onLogout: () => void;
   savedCount: number;
@@ -209,6 +214,10 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   isFullscreen,
   onToggleFullscreen,
   currentUser,
+  paymentApproved = false,
+  paymentApprovedAt = null,
+  paymentExpiresAt = null,
+  paymentExpired = false,
   onOpenAuth,
   onLogout,
   savedCount,
@@ -219,6 +228,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const [activeTab, setActiveTab] = useState<RibbonTabId>('home');
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [validityMenuOpen, setValidityMenuOpen] = useState(false);
   const [outputMenuOpen, setOutputMenuOpen] = useState(false);
   const [pdfOrientation, setPdfOrientation] = useState<PdfOrientation>('landscape');
   const [circleMenuOpen, setCircleMenuOpen] = useState(false);
@@ -232,6 +242,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
 
   const appMenuRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+  const validityMenuRef = useRef<HTMLDivElement>(null);
   const outputMenuRef = useRef<HTMLDivElement>(null);
   const circleMenuRef = useRef<HTMLDivElement>(null);
   const lineMenuRef = useRef<HTMLDivElement>(null);
@@ -246,6 +257,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
       const target = e.target as Node;
       if (appMenuRef.current && !appMenuRef.current.contains(target)) setAppMenuOpen(false);
       if (accountMenuRef.current && !accountMenuRef.current.contains(target)) setAccountMenuOpen(false);
+      if (validityMenuRef.current && !validityMenuRef.current.contains(target)) setValidityMenuOpen(false);
       if (outputMenuRef.current && !outputMenuRef.current.contains(target)) setOutputMenuOpen(false);
       if (circleMenuRef.current && !circleMenuRef.current.contains(target)) setCircleMenuOpen(false);
       if (lineMenuRef.current && !lineMenuRef.current.contains(target)) setLineMenuOpen(false);
@@ -592,8 +604,157 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
           )}
         </div>
 
-        {/* Right: Account, Export, Light/Dark Paper, Full Screen & Properties toggle */}
+        {/* Right: Validity Button, Account, Export, Light/Dark Paper, Full Screen & Properties toggle */}
         <div className="flex items-center gap-1 shrink-0">
+          <div className="relative" ref={validityMenuRef}>
+            {(() => {
+              const isActive = Boolean(currentUser && paymentApproved && paymentExpiresAt);
+              const isExpired = Boolean(currentUser && paymentExpired && paymentExpiresAt);
+              const msLeft = paymentExpiresAt ? paymentExpiresAt - Date.now() : 0;
+              const daysLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 86_400_000)) : 0;
+              const isExpiringSoon = isActive && daysLeft <= 3;
+              const paidDateStr = paymentApprovedAt
+                ? new Date(paymentApprovedAt).toLocaleDateString('en-IN', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })
+                : null;
+              const expiryDateStr = paymentExpiresAt
+                ? new Date(paymentExpiresAt).toLocaleDateString('en-IN', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })
+                : null;
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setValidityMenuOpen((v) => !v)}
+                    title={
+                      isActive && expiryDateStr
+                        ? `Validity until ${expiryDateStr} (${daysLeft} days left)`
+                        : isExpired
+                          ? '30-day validity expired'
+                          : 'Check 30-day payment validity'
+                    }
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] border cursor-pointer transition-colors ${
+                      isActive
+                        ? isExpiringSoon
+                          ? 'bg-[#78350F]/55 hover:bg-[#92400E]/65 border-[#F59E0B]/70 text-[#FDE68A]'
+                          : 'bg-[#14532D]/45 hover:bg-[#166534]/55 border-[#22C55E]/55 text-[#BBF7D0]'
+                        : isExpired
+                          ? 'bg-[#7F1D1D]/55 hover:bg-[#991B1B]/65 border-[#EF4444]/60 text-[#FECACA]'
+                          : 'bg-[#2D3644] hover:bg-[#3A4557] border-[#4D5C70] text-[#E6EAF0]'
+                    }`}
+                  >
+                    <CalendarDays
+                      className={`w-3 h-3 shrink-0 ${
+                        isActive
+                          ? isExpiringSoon
+                            ? 'text-[#FBBF24]'
+                            : 'text-[#4ADE80]'
+                          : isExpired
+                            ? 'text-[#FCA5A5]'
+                            : 'text-[#38BDF8]'
+                      }`}
+                    />
+                    <span className="font-medium whitespace-nowrap">Validity</span>
+                  </button>
+
+                  {validityMenuOpen && (
+                    <div className="absolute right-0 top-[28px] w-64 bg-[#222831] border border-[#4D5869] shadow-2xl p-3 z-50 text-[11px] text-[#E6EAF0] rounded-[2px]">
+                      <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#334155]">
+                        <span className="font-semibold text-white flex items-center gap-1.5">
+                          <CalendarDays
+                            className={`w-3.5 h-3.5 ${
+                              isActive
+                                ? isExpiringSoon
+                                  ? 'text-[#FBBF24]'
+                                  : 'text-[#4ADE80]'
+                                : isExpired
+                                  ? 'text-[#FCA5A5]'
+                                  : 'text-[#38BDF8]'
+                            }`}
+                          />
+                          <span>Validity</span>
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-[2px] text-[9.5px] font-semibold uppercase border ${
+                            isActive
+                              ? isExpiringSoon
+                                ? 'bg-[#78350F]/60 border-[#F59E0B]/60 text-[#FDE68A]'
+                                : 'bg-[#14532D]/60 border-[#22C55E]/50 text-[#86EFAC]'
+                              : isExpired
+                                ? 'bg-[#7F1D1D]/60 border-[#EF4444]/60 text-[#FECACA]'
+                                : 'bg-[#2B333E] border-[#475569] text-[#CBD5E1]'
+                          }`}
+                        >
+                          {isActive
+                            ? `${daysLeft}d left`
+                            : isExpired
+                              ? 'Expired'
+                              : currentUser
+                                ? 'Pending'
+                                : 'Login'}
+                        </span>
+                      </div>
+
+                      {isActive && expiryDateStr ? (
+                        <>
+                          <div className="p-2.5 mb-2 rounded-[2px] bg-[#14532D]/35 border border-[#22C55E]/50 text-center">
+                            <div className="text-[9.5px] uppercase tracking-wider text-[#94A3B8]">
+                              Valid Until (After 30 Days)
+                            </div>
+                            <div className="mt-0.5 text-[15px] font-bold font-mono text-[#4ADE80]">
+                              {expiryDateStr}
+                            </div>
+                          </div>
+                          <div className="flex flex-col gap-1.5 text-[11px]">
+                            {paidDateStr && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#94A3B8]">Payment Date</span>
+                                <span className="font-medium text-white">{paidDateStr}</span>
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[#94A3B8]">Remaining</span>
+                              <span className="text-[#BBF7D0] font-medium">
+                                {daysLeft} days left
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[#94A3B8]">Account</span>
+                              <span className="text-[#CBD5E1] text-[10px] truncate max-w-[140px]">
+                                {currentUser?.email}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="mt-2.5 pt-2 border-t border-[#334155] text-[10px] text-[#94A3B8] leading-snug">
+                            30 din poore hote hi ₹1 QR code apne aap phir se show hoga.
+                          </p>
+                        </>
+                      ) : isExpired && expiryDateStr ? (
+                        <div className="text-[11px] text-[#FECACA] leading-snug">
+                          Aapki 30 din ki validity <strong>{expiryDateStr}</strong> ko poori ho chuki hai. Dobara ₹1 pay karke renew karein.
+                        </div>
+                      ) : currentUser ? (
+                        <div className="text-[11px] text-[#94A3B8] leading-snug">
+                          ₹1 payment confirm hote hi payment date ke <strong>30 din baad ki validity date</strong> yahan show hogi.
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-[#94A3B8] leading-snug">
+                          Apni 30-day validity date dekhne ke liye pehle <strong>Login</strong> karein.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+
           <div className="relative" ref={accountMenuRef}>
             {currentUser ? (
               <>
@@ -612,6 +773,16 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     <div className="px-3 py-2 border-b border-[#404A58]">
                       <div className="font-semibold text-white truncate">{currentUser.name}</div>
                       <div className="text-[10.5px] text-[#94A3B8] truncate">{currentUser.email}</div>
+                      {paymentApproved && paymentExpiresAt && (
+                        <div className="mt-1 text-[10px] text-[#4ADE80] font-medium">
+                          Valid till{' '}
+                          {new Date(paymentExpiresAt).toLocaleDateString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"

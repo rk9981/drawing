@@ -134,6 +134,7 @@ export default function App() {
   // (all registered accounts, drafts, and saved folders remain safely preserved).
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(null);
   const [paymentApproved, setPaymentApproved] = useState(false);
+  const [paymentApprovedAt, setPaymentApprovedAt] = useState<number | null>(null);
   const [paymentExpiresAt, setPaymentExpiresAt] = useState<number | null>(null);
   const [paymentExpired, setPaymentExpired] = useState(false);
   const [checkingPaymentAccess, setCheckingPaymentAccess] = useState(false);
@@ -346,6 +347,7 @@ export default function App() {
     (user: LocalUser, isNewAccount: boolean) => {
       setCurrentUser(user);
       setPaymentApproved(false);
+      setPaymentApprovedAt(null);
       setPaymentExpiresAt(null);
       setPaymentExpired(false);
       setCheckingPaymentAccess(true);
@@ -362,22 +364,27 @@ export default function App() {
           ? `Account created. Signed in as ${user.name}.`
           : `Signed in as ${user.name}.`
       );
-      fetch(`/api/payments/check-access?email=${encodeURIComponent(user.email)}`)
+      fetch(`/api/payments/check-access?email=${encodeURIComponent(user.email)}`, {
+        cache: 'no-store',
+      })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data?.approved) {
             setPaymentApproved(true);
+            setPaymentApprovedAt(typeof data.approvedAt === 'number' ? data.approvedAt : null);
             setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
             setPaymentExpired(false);
             window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
           } else {
             setPaymentApproved(false);
+            setPaymentApprovedAt(typeof data?.approvedAt === 'number' ? data.approvedAt : null);
             setPaymentExpiresAt(typeof data?.expiresAt === 'number' ? data.expiresAt : null);
             setPaymentExpired(Boolean(data?.expired));
           }
         })
         .catch(() => {
           setPaymentApproved(false);
+          setPaymentApprovedAt(null);
           setPaymentExpiresAt(null);
           setPaymentExpired(false);
         })
@@ -394,6 +401,7 @@ export default function App() {
       setPaymentExpired(false);
       const resolvedExpiry =
         typeof expiresAt === 'number' ? expiresAt : Date.now() + 30 * 24 * 60 * 60 * 1000;
+      setPaymentApprovedAt(resolvedExpiry - 30 * 24 * 60 * 60 * 1000);
       setPaymentExpiresAt(resolvedExpiry);
       const tillStr = new Date(resolvedExpiry).toLocaleDateString('en-IN', {
         dateStyle: 'medium',
@@ -414,9 +422,45 @@ export default function App() {
         addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
       }
     };
+    const reverifyServer = () => {
+      fetch(`/api/payments/check-access?email=${encodeURIComponent(currentUser.email)}`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data) return;
+          if (!data.approved) {
+            setPaymentApproved(false);
+            setPaymentApprovedAt(typeof data.approvedAt === 'number' ? data.approvedAt : null);
+            setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+            setPaymentExpired(Boolean(data.expired));
+            if (data.expired) {
+              addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
+            }
+          } else {
+            if (typeof data.approvedAt === 'number') setPaymentApprovedAt(data.approvedAt);
+            if (typeof data.expiresAt === 'number') setPaymentExpiresAt(data.expiresAt);
+          }
+        })
+        .catch(() => {
+          // ignore transient offline error
+        });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkExpiry();
+        reverifyServer();
+      }
+    };
     checkExpiry();
-    const timer = window.setInterval(checkExpiry, 60_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(checkExpiry, 15_000);
+    window.addEventListener('focus', reverifyServer);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', reverifyServer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [addLog, currentUser, paymentApproved, paymentExpiresAt]);
 
   const handleAdminDecisionMade = useCallback(
@@ -427,8 +471,10 @@ export default function App() {
       ) {
         if (item.status === 'approved' && !item.isExpired) {
           handlePaymentApproved(item.expiresAt ?? null);
+          if (typeof item.decidedAt === 'number') setPaymentApprovedAt(item.decidedAt);
         } else {
           setPaymentApproved(false);
+          setPaymentApprovedAt(typeof item.decidedAt === 'number' ? item.decidedAt : null);
           setPaymentExpiresAt(item.expiresAt ?? null);
           setPaymentExpired(Boolean(item.isExpired));
         }
@@ -441,6 +487,7 @@ export default function App() {
     logoutLocalAccount();
     setCurrentUser(null);
     setPaymentApproved(false);
+    setPaymentApprovedAt(null);
     setPaymentExpiresAt(null);
     setPaymentExpired(false);
     setCheckingPaymentAccess(false);
@@ -1532,6 +1579,10 @@ export default function App() {
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
         currentUser={currentUser}
+        paymentApproved={paymentApproved}
+        paymentApprovedAt={paymentApprovedAt}
+        paymentExpiresAt={paymentExpiresAt}
+        paymentExpired={paymentExpired}
         onOpenAuth={handleOpenAuth}
         onLogout={handleLogout}
         savedCount={isLocked ? 0 : savedCount}

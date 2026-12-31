@@ -422,6 +422,7 @@ async function startServer() {
 
   // Check if a logged-in email currently has an active (non-expired 30-day) approved payment
   app.get('/api/payments/check-access', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const email = String(req.query.email || '').trim().toLowerCase();
     if (!isValidEmail(email)) {
       res.status(400).json({ error: 'Valid email is required.' });
@@ -433,6 +434,9 @@ async function startServer() {
       .filter((p) => p.userEmail === email && p.status === 'approved')
       .sort((a, b) => (getPaymentExpiry(b) || 0) - (getPaymentExpiry(a) || 0))[0];
     const expiresAt = latestApproved ? getPaymentExpiry(latestApproved) : null;
+    const approvedAt = latestApproved
+      ? latestApproved.decidedAt || latestApproved.createdAt
+      : null;
     const approved = Boolean(latestApproved && expiresAt !== null && expiresAt > now);
     const expired = Boolean(latestApproved && !approved);
     const latestPending = items
@@ -441,6 +445,7 @@ async function startServer() {
     res.json({
       approved,
       expired,
+      approvedAt,
       expiresAt,
       daysRemaining: approved ? getDaysRemaining(expiresAt, now) : 0,
       validityDays: PAYMENT_VALIDITY_DAYS,
@@ -536,6 +541,7 @@ async function startServer() {
       utr: newItem.utr,
       amountInr: newItem.amountInr,
       notifyEmail: ADMIN_NOTIFY_EMAIL,
+      validityDays: PAYMENT_VALIDITY_DAYS,
       emailSent: newItem.emailSent,
       smtpConfigured: isSmtpConfigured(),
     });
@@ -543,6 +549,7 @@ async function startServer() {
 
   // Poll status of a submitted payment request using its secret pollToken
   app.get('/api/payments/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const requestId = String(req.query.requestId || '').trim();
     const pollToken = String(req.query.pollToken || '').trim();
     if (!requestId || !pollToken) {
