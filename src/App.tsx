@@ -129,6 +129,53 @@ function loadDocumentForUser(user: LocalUser | null): CadDocument {
   return buildBlankTemplate();
 }
 
+function getVerifiedPayKey(email: string): string {
+  return `draftline_pay_verified_v1_${email.trim().toLowerCase()}`;
+}
+
+interface VerifiedPaymentRecord {
+  approvedAt: number;
+  expiresAt: number;
+}
+
+function readVerifiedPayment(email: string): VerifiedPaymentRecord | null {
+  try {
+    const raw = localStorage.getItem(getVerifiedPayKey(email));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<VerifiedPaymentRecord>;
+    if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)) {
+      return {
+        approvedAt:
+          typeof parsed.approvedAt === 'number' && Number.isFinite(parsed.approvedAt)
+            ? parsed.approvedAt
+            : parsed.expiresAt - 30 * 24 * 60 * 60 * 1000,
+        expiresAt: parsed.expiresAt,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveVerifiedPayment(email: string, rec: VerifiedPaymentRecord | null): void {
+  try {
+    const key = getVerifiedPayKey(email);
+    if (!rec) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(rec));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearPendingPaySession(email: string): void {
+  try {
+    sessionStorage.removeItem(`draftline_pay_pending_${email.trim().toLowerCase()}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
   // Always require explicit Login / Register on fresh open so the front auth card is always shown
   // (all registered accounts, drafts, and saved folders remain safely preserved).
@@ -346,11 +393,6 @@ export default function App() {
   const handleAuthSuccess = useCallback(
     (user: LocalUser, isNewAccount: boolean) => {
       setCurrentUser(user);
-      setPaymentApproved(false);
-      setPaymentApprovedAt(null);
-      setPaymentExpiresAt(null);
-      setPaymentExpired(false);
-      setCheckingPaymentAccess(true);
       const nextDoc = loadDocumentForUser(user);
       const link = getActiveSavedLink(user.id);
       setCurrentSavedId(link.drawingId);
@@ -364,29 +406,68 @@ export default function App() {
           ? `Account created. Signed in as ${user.name}.`
           : `Signed in as ${user.name}.`
       );
+
+      // Check cached 30-day verified status so confirmed users open straight into the app without seeing QR/UTR
+      const cached = readVerifiedPayment(user.email);
+      const hasValidCache = Boolean(cached && cached.expiresAt > Date.now());
+      if (hasValidCache && cached) {
+        clearPendingPaySession(user.email);
+        setPaymentApproved(true);
+        setPaymentApprovedAt(cached.approvedAt);
+        setPaymentExpiresAt(cached.expiresAt);
+        setPaymentExpired(false);
+        setCheckingPaymentAccess(false);
+        window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+      } else {
+        setPaymentApproved(false);
+        setPaymentApprovedAt(cached?.approvedAt ?? null);
+        setPaymentExpiresAt(cached?.expiresAt ?? null);
+        setPaymentExpired(Boolean(cached && cached.expiresAt <= Date.now()));
+        setCheckingPaymentAccess(true);
+      }
+
       fetch(`/api/payments/check-access?email=${encodeURIComponent(user.email)}`, {
         cache: 'no-store',
       })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (data?.approved) {
+          if (!data) return;
+          if (data.approved) {
+            const expiresAt =
+              typeof data.expiresAt === 'number'
+                ? data.expiresAt
+                : Date.now() + 30 * 24 * 60 * 60 * 1000;
+            const approvedAt =
+              typeof data.approvedAt === 'number'
+                ? data.approvedAt
+                : expiresAt - 30 * 24 * 60 * 60 * 1000;
+            saveVerifiedPayment(user.email, { approvedAt, expiresAt });
+            clearPendingPaySession(user.email);
             setPaymentApproved(true);
-            setPaymentApprovedAt(typeof data.approvedAt === 'number' ? data.approvedAt : null);
-            setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+            setPaymentApprovedAt(approvedAt);
+            setPaymentExpiresAt(expiresAt);
             setPaymentExpired(false);
             window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
-          } else {
+          } else if (data.expired || data.rejected) {
+            saveVerifiedPayment(user.email, null);
             setPaymentApproved(false);
-            setPaymentApprovedAt(typeof data?.approvedAt === 'number' ? data.approvedAt : null);
-            setPaymentExpiresAt(typeof data?.expiresAt === 'number' ? data.expiresAt : null);
-            setPaymentExpired(Boolean(data?.expired));
+            setPaymentApprovedAt(typeof data.approvedAt === 'number' ? data.approvedAt : null);
+            setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+            setPaymentExpired(Boolean(data.expired));
+          } else if (!hasValidCache) {
+            setPaymentApproved(false);
+            setPaymentApprovedAt(null);
+            setPaymentExpiresAt(null);
+            setPaymentExpired(false);
           }
         })
         .catch(() => {
-          setPaymentApproved(false);
-          setPaymentApprovedAt(null);
-          setPaymentExpiresAt(null);
-          setPaymentExpired(false);
+          if (!hasValidCache) {
+            setPaymentApproved(false);
+            setPaymentApprovedAt(null);
+            setPaymentExpiresAt(null);
+            setPaymentExpired(false);
+          }
         })
         .finally(() => {
           setCheckingPaymentAccess(false);
@@ -396,20 +477,31 @@ export default function App() {
   );
 
   const handlePaymentApproved = useCallback(
-    (expiresAt?: number | null) => {
+    (expiresAt?: number | null, approvedAt?: number | null) => {
       setPaymentApproved(true);
       setPaymentExpired(false);
       const resolvedExpiry =
         typeof expiresAt === 'number' ? expiresAt : Date.now() + 30 * 24 * 60 * 60 * 1000;
-      setPaymentApprovedAt(resolvedExpiry - 30 * 24 * 60 * 60 * 1000);
+      const resolvedApprovedAt =
+        typeof approvedAt === 'number'
+          ? approvedAt
+          : resolvedExpiry - 30 * 24 * 60 * 60 * 1000;
+      setPaymentApprovedAt(resolvedApprovedAt);
       setPaymentExpiresAt(resolvedExpiry);
+      if (currentUser) {
+        saveVerifiedPayment(currentUser.email, {
+          approvedAt: resolvedApprovedAt,
+          expiresAt: resolvedExpiry,
+        });
+        clearPendingPaySession(currentUser.email);
+      }
       const tillStr = new Date(resolvedExpiry).toLocaleDateString('en-IN', {
         dateStyle: 'medium',
       });
       addLog('info', `₹1 payment confirmed. Access valid for 30 days (until ${tillStr}).`);
       window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
     },
-    [addLog]
+    [addLog, currentUser]
   );
 
   // Automatically lock & show the ₹1 QR screen once the 30-day access period completes
@@ -417,6 +509,7 @@ export default function App() {
     if (!currentUser || !paymentApproved || !paymentExpiresAt) return;
     const checkExpiry = () => {
       if (Date.now() >= paymentExpiresAt) {
+        saveVerifiedPayment(currentUser.email, null);
         setPaymentApproved(false);
         setPaymentExpired(true);
         addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
@@ -429,7 +522,21 @@ export default function App() {
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (!data) return;
-          if (!data.approved) {
+          if (data.approved) {
+            const nextExpires =
+              typeof data.expiresAt === 'number' ? data.expiresAt : paymentExpiresAt;
+            const nextApproved =
+              typeof data.approvedAt === 'number'
+                ? data.approvedAt
+                : paymentApprovedAt ?? nextExpires - 30 * 24 * 60 * 60 * 1000;
+            saveVerifiedPayment(currentUser.email, {
+              approvedAt: nextApproved,
+              expiresAt: nextExpires,
+            });
+            setPaymentApprovedAt(nextApproved);
+            setPaymentExpiresAt(nextExpires);
+          } else if (data.expired || data.rejected) {
+            saveVerifiedPayment(currentUser.email, null);
             setPaymentApproved(false);
             setPaymentApprovedAt(typeof data.approvedAt === 'number' ? data.approvedAt : null);
             setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
@@ -437,9 +544,6 @@ export default function App() {
             if (data.expired) {
               addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
             }
-          } else {
-            if (typeof data.approvedAt === 'number') setPaymentApprovedAt(data.approvedAt);
-            if (typeof data.expiresAt === 'number') setPaymentExpiresAt(data.expiresAt);
           }
         })
         .catch(() => {
@@ -461,7 +565,7 @@ export default function App() {
       window.removeEventListener('focus', reverifyServer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [addLog, currentUser, paymentApproved, paymentExpiresAt]);
+  }, [addLog, currentUser, paymentApproved, paymentApprovedAt, paymentExpiresAt]);
 
   const handleAdminDecisionMade = useCallback(
     (item: AdminPaymentItem) => {
@@ -470,9 +574,9 @@ export default function App() {
         item.userEmail.toLowerCase() === currentUser.email.toLowerCase()
       ) {
         if (item.status === 'approved' && !item.isExpired) {
-          handlePaymentApproved(item.expiresAt ?? null);
-          if (typeof item.decidedAt === 'number') setPaymentApprovedAt(item.decidedAt);
+          handlePaymentApproved(item.expiresAt ?? null, item.decidedAt ?? null);
         } else {
+          saveVerifiedPayment(currentUser.email, null);
           setPaymentApproved(false);
           setPaymentApprovedAt(typeof item.decidedAt === 'number' ? item.decidedAt : null);
           setPaymentExpiresAt(item.expiresAt ?? null);

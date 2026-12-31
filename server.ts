@@ -442,9 +442,18 @@ async function startServer() {
     const latestPending = items
       .filter((p) => p.userEmail === email && p.status === 'pending')
       .sort((a, b) => b.createdAt - a.createdAt)[0];
+    const hasRecord = items.some((p) => p.userEmail === email);
+    const rejected = Boolean(
+      !approved &&
+        !expired &&
+        !latestPending &&
+        items.some((p) => p.userEmail === email && p.status === 'rejected')
+    );
     res.json({
       approved,
       expired,
+      rejected,
+      hasRecord,
       approvedAt,
       expiresAt,
       daysRemaining: approved ? getDaysRemaining(expiresAt, now) : 0,
