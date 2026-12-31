@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { exportToDXF, exportToSVG, importFromDXF, triggerDownload } from './cad/dxf';
 import { exportDocumentToPDF, type PdfExportOptions } from './cad/pdf';
 import { arrayEntitiesRect, createId, explodeEntity, getUnitDimDefaults, joinLinesToPolyline, parseCoordinateInput, translateEntity } from './cad/geometry';
@@ -23,12 +24,14 @@ import {
   logoutLocalAccount,
   type LocalUser,
 } from './auth/localAuth';
+import { AdminPaymentsModal, type AdminPaymentItem } from './components/AdminPaymentsModal';
 import { AuthModal, type AuthTab } from './components/AuthModal';
 import { CadCanvas, type CadCanvasHandle } from './components/CadCanvas';
 import { CommandBar, type CommandBarHandle } from './components/CommandBar';
 import { RightInspector, type InspectorTab } from './components/RightInspector';
 import { DimStyleModal } from './components/DimStyleModal';
 import { LegalModal, type LegalTab } from './components/LegalModal';
+import { PaymentGateModal } from './components/PaymentGateModal';
 import { SaveDrawingModal, type ComputerSaveFormat } from './components/SaveDrawingModal';
 import { SavedLibraryModal } from './components/SavedLibraryModal';
 import { TopRibbon } from './components/TopRibbon';
@@ -130,6 +133,17 @@ export default function App() {
   // Always require explicit Login / Register on fresh open so the front auth card is always shown
   // (all registered accounts, drafts, and saved folders remain safely preserved).
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(null);
+  const [paymentApproved, setPaymentApproved] = useState(false);
+  const [paymentExpiresAt, setPaymentExpiresAt] = useState<number | null>(null);
+  const [paymentExpired, setPaymentExpired] = useState(false);
+  const [checkingPaymentAccess, setCheckingPaymentAccess] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('admin') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authTab, setAuthTab] = useState<AuthTab>(() => (hasLocalAccounts() ? 'login' : 'register'));
   const [legalModalOpen, setLegalModalOpen] = useState(false);
@@ -331,6 +345,10 @@ export default function App() {
   const handleAuthSuccess = useCallback(
     (user: LocalUser, isNewAccount: boolean) => {
       setCurrentUser(user);
+      setPaymentApproved(false);
+      setPaymentExpiresAt(null);
+      setPaymentExpired(false);
+      setCheckingPaymentAccess(true);
       const nextDoc = loadDocumentForUser(user);
       const link = getActiveSavedLink(user.id);
       setCurrentSavedId(link.drawingId);
@@ -344,14 +362,88 @@ export default function App() {
           ? `Account created. Signed in as ${user.name}.`
           : `Signed in as ${user.name}.`
       );
-      window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+      fetch(`/api/payments/check-access?email=${encodeURIComponent(user.email)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.approved) {
+            setPaymentApproved(true);
+            setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
+            setPaymentExpired(false);
+            window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+          } else {
+            setPaymentApproved(false);
+            setPaymentExpiresAt(typeof data?.expiresAt === 'number' ? data.expiresAt : null);
+            setPaymentExpired(Boolean(data?.expired));
+          }
+        })
+        .catch(() => {
+          setPaymentApproved(false);
+          setPaymentExpiresAt(null);
+          setPaymentExpired(false);
+        })
+        .finally(() => {
+          setCheckingPaymentAccess(false);
+        });
     },
     [addLog]
+  );
+
+  const handlePaymentApproved = useCallback(
+    (expiresAt?: number | null) => {
+      setPaymentApproved(true);
+      setPaymentExpired(false);
+      const resolvedExpiry =
+        typeof expiresAt === 'number' ? expiresAt : Date.now() + 30 * 24 * 60 * 60 * 1000;
+      setPaymentExpiresAt(resolvedExpiry);
+      const tillStr = new Date(resolvedExpiry).toLocaleDateString('en-IN', {
+        dateStyle: 'medium',
+      });
+      addLog('info', `₹1 payment confirmed. Access valid for 30 days (until ${tillStr}).`);
+      window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
+    },
+    [addLog]
+  );
+
+  // Automatically lock & show the ₹1 QR screen once the 30-day access period completes
+  useEffect(() => {
+    if (!currentUser || !paymentApproved || !paymentExpiresAt) return;
+    const checkExpiry = () => {
+      if (Date.now() >= paymentExpiresAt) {
+        setPaymentApproved(false);
+        setPaymentExpired(true);
+        addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
+      }
+    };
+    checkExpiry();
+    const timer = window.setInterval(checkExpiry, 60_000);
+    return () => window.clearInterval(timer);
+  }, [addLog, currentUser, paymentApproved, paymentExpiresAt]);
+
+  const handleAdminDecisionMade = useCallback(
+    (item: AdminPaymentItem) => {
+      if (
+        currentUser &&
+        item.userEmail.toLowerCase() === currentUser.email.toLowerCase()
+      ) {
+        if (item.status === 'approved' && !item.isExpired) {
+          handlePaymentApproved(item.expiresAt ?? null);
+        } else {
+          setPaymentApproved(false);
+          setPaymentExpiresAt(item.expiresAt ?? null);
+          setPaymentExpired(Boolean(item.isExpired));
+        }
+      }
+    },
+    [currentUser, handlePaymentApproved]
   );
 
   const handleLogout = useCallback(() => {
     logoutLocalAccount();
     setCurrentUser(null);
+    setPaymentApproved(false);
+    setPaymentExpiresAt(null);
+    setPaymentExpired(false);
+    setCheckingPaymentAccess(false);
     setAuthTab(hasLocalAccounts() ? 'login' : 'register');
     setAuthModalOpen(false);
     setSaveModalOpen(false);
@@ -1244,7 +1336,7 @@ export default function App() {
 
   // Global CAD Keyboard Shortcuts (F3/F7/F8/F9/F10/F12, Ctrl+1/Z/Y/A, Esc, Del, single-key tools)
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || !paymentApproved) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
@@ -1371,9 +1463,9 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentUser, doc.entities, handleCopyClipboard, handleCut, handleDeleteSelection, handlePaste, handleRedo, handleToggleFullscreen, handleUndo]);
+  }, [currentUser, paymentApproved, doc.entities, handleCopyClipboard, handleCut, handleDeleteSelection, handlePaste, handleRedo, handleToggleFullscreen, handleUndo]);
 
-  const isLocked = !currentUser;
+  const isLocked = !currentUser || !paymentApproved;
 
   return (
     <div className="fixed inset-0 h-screen w-screen flex flex-col overflow-hidden bg-[#212830] text-[#E2E8F0]">
@@ -1450,19 +1542,40 @@ export default function App() {
 
       {isLocked ? (
         <main className="flex-1 flex min-h-0 overflow-hidden relative bg-[#141920]">
-          <AuthModal
-            open={true}
-            required={true}
-            inline={true}
-            initialTab={authTab}
-            onTabChange={setAuthTab}
-            onOpenLegal={(t) => {
-              setLegalTab(t);
-              setLegalModalOpen(true);
-            }}
-            onClose={() => undefined}
-            onAuthSuccess={handleAuthSuccess}
-          />
+          {!currentUser ? (
+            <AuthModal
+              open={true}
+              required={true}
+              inline={true}
+              initialTab={authTab}
+              onTabChange={setAuthTab}
+              onOpenLegal={(t) => {
+                setLegalTab(t);
+                setLegalModalOpen(true);
+              }}
+              onOpenAdmin={() => setAdminModalOpen(true)}
+              onClose={() => undefined}
+              onAuthSuccess={handleAuthSuccess}
+            />
+          ) : checkingPaymentAccess ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2.5 text-[#CBD5E1]">
+              <Loader2 className="w-6 h-6 animate-spin text-[#38BDF8]" />
+              <p className="text-[12.5px]">Checking payment verification status...</p>
+            </div>
+          ) : (
+            <PaymentGateModal
+              user={currentUser}
+              expired={paymentExpired}
+              expiredAt={paymentExpiresAt}
+              onApproved={handlePaymentApproved}
+              onLogout={handleLogout}
+              onOpenAdmin={() => setAdminModalOpen(true)}
+              onOpenLegal={(t) => {
+                setLegalTab(t);
+                setLegalModalOpen(true);
+              }}
+            />
+          )}
         </main>
       ) : (
         <>
@@ -1526,6 +1639,7 @@ export default function App() {
               setLegalTab(t);
               setLegalModalOpen(true);
             }}
+            onOpenAdmin={() => setAdminModalOpen(true)}
           />
         </>
       )}
@@ -1537,8 +1651,15 @@ export default function App() {
           setLegalTab(t);
           setLegalModalOpen(true);
         }}
+        onOpenAdmin={() => setAdminModalOpen(true)}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
+      />
+
+      <AdminPaymentsModal
+        open={adminModalOpen}
+        onClose={() => setAdminModalOpen(false)}
+        onDecisionMade={handleAdminDecisionMade}
       />
 
       <LegalModal

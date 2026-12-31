@@ -1,5 +1,5 @@
 import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Info, Wrench } from 'lucide-react';
+import { ChevronDown, ChevronUp, Info, ShieldCheck, Wrench } from 'lucide-react';
 import { formatNumber } from '../cad/geometry';
 import type { CommandLogEntry, CommandOption, DraftingSettings, DrawingUnit, Point2D } from '../cad/types';
 import type { LegalTab } from './LegalModal';
@@ -20,6 +20,7 @@ interface CommandBarProps {
   onUpdateSettings: (patch: Partial<DraftingSettings>) => void;
   selectedCount: number;
   onOpenLegal?: (tab: LegalTab) => void;
+  onOpenAdmin?: () => void;
 }
 
 const POLAR_ANGLES = [5, 10, 15, 22.5, 30, 45, 90] as const;
@@ -59,6 +60,7 @@ export const CommandBar = memo(
         onUpdateSettings,
         selectedCount,
         onOpenLegal,
+        onOpenAdmin,
       },
       ref
     ) => {
@@ -512,6 +514,18 @@ export const CommandBar = memo(
                 >
                   <Info className="w-3 h-3 text-[#38BDF8]" />
                   <span>Legal</span>
+                </button>
+              )}
+
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  title="Owner Payment Verification Admin Panel"
+                  className="inline-flex items-center gap-1 h-[20px] px-1.5 rounded-[2px] bg-[#232933] border border-[#495466] hover:border-[#38BDF8] text-[9.5px] text-[#CBD5E1] hover:text-white cursor-pointer"
+                >
+                  <ShieldCheck className="w-3 h-3 text-[#4ADE80]" />
+                  <span>Admin</span>
                 </button>
               )}
             </div>

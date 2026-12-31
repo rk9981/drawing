@@ -17,6 +17,7 @@ interface AuthModalProps {
   inline?: boolean;
   onTabChange?: (tab: AuthTab) => void;
   onOpenLegal?: (tab: LegalTab) => void;
+  onOpenAdmin?: () => void;
   onClose: () => void;
   onAuthSuccess: (user: LocalUser, isNewAccount: boolean) => void;
 }
@@ -28,6 +29,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   inline = false,
   onTabChange,
   onOpenLegal,
+  onOpenAdmin,
   onClose,
   onAuthSuccess,
 }) => {
@@ -344,8 +346,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 </React.Fragment>
               ))}
-              <span className="w-full text-center text-[9.5px] text-[#64748B] pt-0.5">
-                © {new Date().getFullYear()} DraftLine CAD
+              <span className="w-full text-center text-[9.5px] text-[#64748B] pt-0.5 flex items-center justify-center gap-2">
+                <span>© {new Date().getFullYear()} DraftLine CAD</span>
+                {onOpenAdmin && (
+                  <>
+                    <span className="text-[#475569]">•</span>
+                    <button
+                      type="button"
+                      onClick={onOpenAdmin}
+                      className="text-[#94A3B8] hover:text-[#38BDF8] hover:underline cursor-pointer"
+                    >
+                      Owner Verify
+                    </button>
+                  </>
+                )}
               </span>
             </div>
           )}

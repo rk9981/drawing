@@ -442,32 +442,75 @@ function getHatchCanvasPattern(
       t.stroke();
     }
   } else if (pat === 'concrete') {
-    // Authentic RCC / Concrete: crisp crushed-aggregate triangles + fine sand stippling
+    // Authentic RCC / Concrete: graded crushed-aggregate triangles at 1/2, 1/4 & 1/6 of base size + high-density fine sand
     applyDash();
-    const grid = 3;
-    const cell = tw / grid;
-    for (let r = 0; r < grid; r++) {
-      for (let c = 0; c < grid; c++) {
-        const cx = (c + 0.2 + hatchHash(c, r, 1) * 0.6) * cell;
-        const cy = (r + 0.2 + hatchHash(c, r, 2) * 0.6) * cell;
-        const rad = cell * (0.19 + hatchHash(c, r, 3) * 0.14);
-        const rot = hatchHash(c, r, 4) * Math.PI * 2;
-        const a0 = rot;
-        const a1 = rot + 1.85 + hatchHash(c, r, 5) * 0.45;
-        const a2 = rot + 4.0 + hatchHash(c, r, 6) * 0.5;
-        t.beginPath();
-        t.moveTo(cx + Math.cos(a0) * rad, cy + Math.sin(a0) * rad);
-        t.lineTo(cx + Math.cos(a1) * rad * 0.9, cy + Math.sin(a1) * rad * 0.9);
-        t.lineTo(cx + Math.cos(a2) * rad * 1.1, cy + Math.sin(a2) * rad * 1.1);
-        t.closePath();
-        t.stroke();
+    const baseCell = tw / 3;
+    const baseRad = baseCell * 0.255;
+
+    const drawTriangle = (
+      cx: number,
+      cy: number,
+      rad: number,
+      seedA: number,
+      seedB: number,
+      strokeW: number
+    ) => {
+      const rot = hatchHash(seedA, seedB, 4) * Math.PI * 2;
+      const a0 = rot;
+      const a1 = rot + 1.85 + hatchHash(seedA, seedB, 5) * 0.45;
+      const a2 = rot + 4.0 + hatchHash(seedA, seedB, 6) * 0.5;
+      const r0 = rad;
+      const r1 = rad * 0.9;
+      const r2 = rad * 1.1;
+      t.lineWidth = strokeW;
+      t.beginPath();
+      t.moveTo(cx + Math.cos(a0) * r0, cy + Math.sin(a0) * r0);
+      t.lineTo(cx + Math.cos(a1) * r1, cy + Math.sin(a1) * r1);
+      t.lineTo(cx + Math.cos(a2) * r2, cy + Math.sin(a2) * r2);
+      t.closePath();
+      t.stroke();
+    };
+
+    // Tier 1: 1/2 size aggregate triangles (half of previous size)
+    const halfGrid = 3;
+    const halfCell = tw / halfGrid;
+    const halfStroke = Math.max(0.7, lineWidth * 0.88);
+    for (let r = 0; r < halfGrid; r++) {
+      for (let c = 0; c < halfGrid; c++) {
+        const cx = (c + 0.18 + hatchHash(c, r, 1) * 0.64) * halfCell;
+        const cy = (r + 0.18 + hatchHash(c, r, 2) * 0.64) * halfCell;
+        drawTriangle(cx, cy, baseRad * 0.5, c + 1, r + 1, halfStroke);
       }
     }
-    const dotCount = 34;
+
+    // Tier 2: 1/4 size aggregate triangles
+    const quarterCount = 12;
+    const quarterStroke = Math.max(0.55, lineWidth * 0.68);
+    for (let i = 0; i < quarterCount; i++) {
+      const cx = (0.06 + hatchHash(i, 31, qStep) * 0.88) * tw;
+      const cy = (0.06 + hatchHash(i, 37, qStep) * 0.88) * th;
+      drawTriangle(cx, cy, baseRad * 0.25, i + 17, 3, quarterStroke);
+    }
+
+    // Tier 3: 1/6 size micro-aggregate triangles
+    const sixthCount = 16;
+    const sixthStroke = Math.max(0.45, lineWidth * 0.54);
+    for (let i = 0; i < sixthCount; i++) {
+      const cx = (0.04 + hatchHash(i, 41, qStep) * 0.92) * tw;
+      const cy = (0.04 + hatchHash(i, 43, qStep) * 0.92) * th;
+      drawTriangle(cx, cy, baseRad / 6, i + 53, 7, sixthStroke);
+    }
+
+    // Restore base stroke width for dashes
+    t.lineWidth = lineWidth;
+
+    // High-density fine sand symbol (stippling grains scaled smoothly to tile area)
+    const dotCount = Math.max(110, Math.round((tw * th) / 48));
     for (let i = 0; i < dotCount; i++) {
       const dx = hatchHash(i, 11, qStep) * tw;
       const dy = hatchHash(i, 17, qStep) * th;
-      t.fillRect(dx, dy, 1.4, 1.4);
+      const sz = i % 5 === 0 ? 1.35 : i % 2 === 0 ? 1.05 : 0.82;
+      t.fillRect(dx, dy, sz, sz);
     }
     if (dashStyle !== 'solid') {
       // Crisp - - - dashes between RCC aggregates
