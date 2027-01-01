@@ -4,13 +4,15 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
-  KeyRound,
+  ImagePlus,
   Loader2,
   LogOut,
   Mail,
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import type { LocalUser } from '../auth/localAuth';
 import type { LegalTab } from './LegalModal';
@@ -18,17 +20,21 @@ import type { LegalTab } from './LegalModal';
 const DEFAULT_QR_URL =
   '/assets/aistudio/WhatsApp_Image_2026-12-31_at_1.09.38_PM_b91ceccc.jpeg';
 const DEFAULT_NOTIFY_EMAIL = 'rkpc2040@gmail.com';
+const MAX_CLIENT_BYTES = 4 * 1024 * 1024; // 4 MB final upload cap
 
-type PaymentStep = 'qr' | 'utr' | 'pending' | 'approved' | 'rejected';
+type PaymentStep = 'qr' | 'screenshot' | 'pending' | 'approved' | 'rejected';
 
 interface PendingSession {
   requestId: string;
   pollToken: string;
-  utr: string;
+  screenshotName?: string | null;
+  hasScreenshot?: boolean;
+  utr?: string;
   amountInr: number;
   notifyEmail: string;
   emailSent: boolean;
   smtpConfigured: boolean;
+  verificationReason?: string | null;
 }
 
 interface PaymentGateModalProps {
@@ -50,7 +56,7 @@ function loadPendingSession(email: string): PendingSession | null {
     const raw = sessionStorage.getItem(getPendingStorageKey(email));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PendingSession;
-    if (parsed && parsed.requestId && parsed.pollToken && parsed.utr) {
+    if (parsed && parsed.requestId && parsed.pollToken) {
       return parsed;
     }
     return null;
@@ -69,6 +75,77 @@ function savePendingSession(email: string, session: PendingSession | null): void
   }
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * Reads an image file and gently resizes/compresses large phone screenshots
+ * so uploads stay fast, clear, and reliably under server limits.
+ */
+async function readAndOptimizeScreenshot(
+  file: File
+): Promise<{ dataUrl: string; approxBytes: number; name: string }> {
+  const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+  if (!allowed.includes((file.type || '').toLowerCase())) {
+    throw new Error('Sirf PNG, JPG, ya WEBP screenshot photo upload karein.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Photo size bahut bada hai. Kripya 15 MB se chhota screenshot chunein.');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.readAsDataURL(file);
+  });
+
+  // Load into Image so we can downscale very high-resolution mobile screenshots cleanly
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Invalid image file.'));
+    el.src = rawDataUrl;
+  });
+
+  const maxDim = 1600;
+  const needsResize = img.width > maxDim || img.height > maxDim;
+  if (!needsResize && file.size <= 1.8 * 1024 * 1024) {
+    return { dataUrl: rawDataUrl, approxBytes: file.size, name: file.name || 'payment_screenshot.png' };
+  }
+
+  const scale = needsResize ? Math.min(maxDim / img.width, maxDim / img.height) : 1;
+  const targetW = Math.max(1, Math.round(img.width * scale));
+  const targetH = Math.max(1, Math.round(img.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return { dataUrl: rawDataUrl, approxBytes: file.size, name: file.name || 'payment_screenshot.jpg' };
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  let quality = 0.86;
+  let optimized = canvas.toDataURL('image/jpeg', quality);
+  let approxBytes = Math.round((optimized.length * 3) / 4);
+  while (approxBytes > MAX_CLIENT_BYTES && quality > 0.45) {
+    quality -= 0.12;
+    optimized = canvas.toDataURL('image/jpeg', quality);
+    approxBytes = Math.round((optimized.length * 3) / 4);
+  }
+  if (approxBytes > MAX_CLIENT_BYTES) {
+    throw new Error('Screenshot size compress hone ke baad bhi 4 MB se bada hai. Chhota image chunein.');
+  }
+  const baseName = (file.name || 'payment_screenshot').replace(/\.[a-z0-9]+$/i, '');
+  return { dataUrl: optimized, approxBytes, name: `${baseName}.jpg` };
+}
+
 export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
   user,
   expired = false,
@@ -80,17 +157,23 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 }) => {
   const [step, setStep] = useState<PaymentStep>('qr');
   const [qrImageUrl, setQrImageUrl] = useState(DEFAULT_QR_URL);
-  const [amountInr, setAmountInr] = useState(1);
+  const [amountInr, setAmountInr] = useState(100);
   const [validityDays, setValidityDays] = useState(30);
   const [notifyEmail, setNotifyEmail] = useState(DEFAULT_NOTIFY_EMAIL);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
 
-  const [utr, setUtr] = useState('');
+  const [screenshotDataUrl, setScreenshotDataUrl] = useState<string>('');
+  const [screenshotName, setScreenshotName] = useState<string>('');
+  const [screenshotBytes, setScreenshotBytes] = useState<number>(0);
+  const [processingFile, setProcessingFile] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState<PendingSession | null>(null);
   const approvedTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Load config & restore active pending verification session for this email
   useEffect(() => {
@@ -120,11 +203,12 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
     const saved = loadPendingSession(user.email);
     if (saved) {
       setPending(saved);
-      setUtr(saved.utr);
       setStep('pending');
     } else {
       setPending(null);
-      setUtr('');
+      setScreenshotDataUrl('');
+      setScreenshotName('');
+      setScreenshotBytes(0);
       setStep('qr');
     }
 
@@ -168,7 +252,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
           savePendingSession(user.email, null);
           setPending(null);
           setStep('qr');
-          setError('Previous verification session expired. Please submit your UTR again.');
+          setError('Previous verification session expired. Please upload your screenshot again.');
           return;
         }
         if (!res.ok) return;
@@ -180,7 +264,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
           expiresAt?: number | null;
         };
         if (data.status === 'approved' && !data.expired) {
-          triggerUnlock(data.expiresAt ?? null, data.decidedAt ?? null, data.utr ?? pending.utr);
+          triggerUnlock(data.expiresAt ?? null, data.decidedAt ?? null, data.utr ?? pending.utr ?? null);
         } else if (data.status === 'approved' && data.expired) {
           savePendingSession(user.email, null);
           setPending(null);
@@ -214,7 +298,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
     };
   }, [step, pending, checkStatusOnce]);
 
-  // Check account-level approval immediately & periodically across all steps (skips UTR if already confirmed)
+  // Check account-level approval immediately & periodically across all steps
   useEffect(() => {
     let cancelled = false;
     const checkAccount = () => {
@@ -240,12 +324,28 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
     };
   }, [triggerUnlock, user.email]);
 
-  const handleUtrSubmit = async (e: React.FormEvent) => {
+  const handleSelectFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    setError('');
+    setProcessingFile(true);
+    try {
+      const optimized = await readAndOptimizeScreenshot(file);
+      setScreenshotDataUrl(optimized.dataUrl);
+      setScreenshotName(optimized.name);
+      setScreenshotBytes(optimized.approxBytes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load screenshot.');
+    } finally {
+      setProcessingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleScreenshotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const cleaned = utr.replace(/\s+/g, '').trim().toUpperCase();
-    if (!/^[A-Z0-9]{8,24}$/.test(cleaned)) {
-      setError('Please enter a valid 8–24 digit alphanumeric UTR / UPI Reference number.');
+    if (!screenshotDataUrl) {
+      setError('Kripya pehle payment ka screenshot photo upload karein.');
       return;
     }
 
@@ -258,41 +358,43 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
           userId: user.id,
           userName: user.name,
           userEmail: user.email,
-          utr: cleaned,
+          screenshotDataUrl,
+          screenshotName,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error || 'Could not submit UTR number. Please try again.');
+        setError(data?.error || 'Screenshot upload nahi ho saka. Dobara koshish karein.');
         return;
       }
-      if (data?.alreadyApproved) {
-        triggerUnlock(data.expiresAt ?? null);
+      if (data?.alreadyApproved || (data?.autoApproved && data?.status === 'approved')) {
+        triggerUnlock(data.expiresAt ?? null, data.approvedAt ?? null, data.utr ?? null);
         return;
       }
 
       const nextPending: PendingSession = {
         requestId: String(data.requestId),
         pollToken: String(data.pollToken),
-        utr: String(data.utr || cleaned),
+        screenshotName: data.screenshotName || screenshotName || 'payment_screenshot.jpg',
+        hasScreenshot: Boolean(data.hasScreenshot ?? true),
+        utr: data.utr ? String(data.utr) : undefined,
         amountInr: Number(data.amountInr) || amountInr,
         notifyEmail: String(data.notifyEmail || notifyEmail),
         emailSent: Boolean(data.emailSent),
         smtpConfigured: Boolean(data.smtpConfigured),
+        verificationReason: data?.verification?.reason ? String(data.verification.reason) : null,
       };
       setPending(nextPending);
-      setUtr(nextPending.utr);
       savePendingSession(user.email, nextPending);
       setStep('pending');
     } catch {
-      setError('Network error while submitting UTR. Please check your connection and try again.');
+      setError('Network error while uploading screenshot. Please check your connection and try again.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const stepIndex =
-    step === 'qr' ? 0 : step === 'utr' ? 1 : 2;
+  const stepIndex = step === 'qr' ? 0 : step === 'screenshot' ? 1 : 2;
 
   return (
     <div className="absolute inset-0 overflow-y-auto flex flex-col items-center justify-center py-4 px-4 z-50 select-none bg-[#141920]">
@@ -337,7 +439,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
         <div className="grid grid-cols-3 bg-[#2B333E] border-b border-[#3B4656] text-[10px] font-medium">
           {[
             { label: `1. Pay ₹${amountInr} QR`, icon: QrCode },
-            { label: '2. Enter UTR', icon: KeyRound },
+            { label: '2. Screenshot', icon: ImagePlus },
             { label: '3. Confirm', icon: Mail },
           ].map((item, idx) => {
             const Icon = item.icon;
@@ -373,7 +475,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                     {expiredAt
                       ? ` (${new Date(expiredAt).toLocaleDateString('en-IN', { dateStyle: 'medium' })})`
                       : ''}{' '}
-                    poora ho gaya hai. Agle {validityDays} din ke liye dobara ₹{amountInr} pay karke naya UTR dalein.
+                    poora ho gaya hai. Agle {validityDays} din ke liye dobara ₹{amountInr} pay karke naya payment screenshot upload karein.
                   </span>
                 </div>
               )}
@@ -401,7 +503,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
               </div>
 
               <p className="text-[10.5px] text-center text-[#94A3B8] leading-snug">
-                Payment ke baad receipt se <strong className="text-[#E2E8F0]">UTR / Ref No.</strong> note karein, phir neeche button dabakar UTR dalein.
+                Payment ke baad receipt ka <strong className="text-[#E2E8F0]">Screenshot Photo</strong> lein aur next step me upload karein.
               </p>
 
               {error && (
@@ -415,18 +517,18 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 type="button"
                 onClick={() => {
                   setError('');
-                  setStep('utr');
+                  setStep('screenshot');
                 }}
                 className="w-full py-2.5 rounded-[2px] bg-[#16A34A] hover:bg-[#15803D] text-white text-[12.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>I Have Paid ₹{amountInr} — Enter UTR No.</span>
+                <ImagePlus className="w-4 h-4" />
+                <span>I Have Paid ₹{amountInr} — Upload Screenshot</span>
               </button>
             </>
           )}
 
-          {step === 'utr' && (
-            <form onSubmit={handleUtrSubmit} className="flex flex-col gap-3">
+          {step === 'screenshot' && (
+            <form onSubmit={handleScreenshotSubmit} className="flex flex-col gap-3">
               <button
                 type="button"
                 onClick={() => {
@@ -441,30 +543,101 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
               <div className="p-2.5 rounded-[2px] bg-[#1B2129] border border-[#334155]">
                 <h3 className="text-[12.5px] font-semibold text-white">
-                  Enter Your ₹{amountInr} Payment UTR Number
+                  Upload ₹{amountInr} Payment Screenshot
                 </h3>
                 <p className="mt-1 text-[10.5px] text-[#94A3B8] leading-snug">
-                  PhonePe / GPay / Paytm receipt me dikhne wala 12-digit UTR / UPI Transaction Reference Number dalein. Submit hote hi confirmation email{' '}
-                  <strong className="text-[#CBD5E1]">{notifyEmail}</strong> par jayega.
+                  PhonePe / GPay / Paytm payment receipt ka screenshot photo upload karein. Yeh photo seedha{' '}
+                  <strong className="text-[#CBD5E1]">{notifyEmail}</strong> par{' '}
+                  <strong className="text-[#4ADE80]">Confirm Payment</strong> button ke saath bheja jayega.
                 </p>
               </div>
 
-              <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
-                <span>UTR / UPI Reference Number</span>
-                <input
-                  type="text"
-                  value={utr}
-                  onChange={(e) => setUtr(e.target.value.toUpperCase())}
-                  placeholder="e.g. 436512345678"
-                  maxLength={24}
-                  autoFocus
-                  required
-                  className="bg-[#161B22] border border-[#3B4656] focus:border-[#0EA5E9] rounded-[2px] px-3 py-2.5 text-[14px] font-mono tracking-wider text-white placeholder-[#64748B] focus:outline-none select-text"
-                />
-                <span className="text-[10px] text-[#64748B]">
-                  8–24 letters or digits (spaces removed automatically).
-                </span>
-              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => void handleSelectFile(e.target.files?.[0])}
+              />
+
+              {!screenshotDataUrl ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    void handleSelectFile(e.dataTransfer.files?.[0]);
+                  }}
+                  disabled={processingFile}
+                  className={`w-full py-7 px-4 rounded-[3px] border-2 border-dashed flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors ${
+                    isDragging
+                      ? 'border-[#38BDF8] bg-[#0EA5E9]/15 text-white'
+                      : 'border-[#475569] hover:border-[#38BDF8] bg-[#161B22] hover:bg-[#1E2631] text-[#CBD5E1]'
+                  }`}
+                >
+                  {processingFile ? (
+                    <>
+                      <Loader2 className="w-6 h-6 animate-spin text-[#38BDF8]" />
+                      <span className="text-[12px]">Photo ready ho raha hai...</span>
+                    </>
+                  ) : (
+                    <>
+                      <div className="w-11 h-11 rounded-full bg-[#0EA5E9]/15 border border-[#0EA5E9]/40 flex items-center justify-center text-[#38BDF8]">
+                        <Upload className="w-5 h-5" />
+                      </div>
+                      <div className="text-[12.5px] font-semibold text-white">
+                        Click to Upload Payment Screenshot
+                      </div>
+                      <div className="text-[10.5px] text-[#94A3B8]">
+                        PNG, JPG, ya WEBP photo select karein (ya drag &amp; drop)
+                      </div>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <div className="rounded-[3px] bg-[#161B22] border border-[#38BDF8]/50 p-2.5 flex flex-col gap-2">
+                  <div className="w-full max-h-[240px] rounded-[2px] overflow-hidden bg-[#0B1120] border border-[#334155] flex items-center justify-center">
+                    <img
+                      src={screenshotDataUrl}
+                      alt="Uploaded payment screenshot preview"
+                      className="max-w-full max-h-[240px] w-auto h-auto object-contain block"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <div className="min-w-0">
+                      <div className="text-white font-medium truncate">{screenshotName}</div>
+                      <div className="text-[#94A3B8]">{formatFileSize(screenshotBytes)}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-2 py-1 rounded-[2px] bg-[#2B333E] hover:bg-[#3B4656] border border-[#475569] text-[#E2E8F0] cursor-pointer"
+                      >
+                        Change
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScreenshotDataUrl('');
+                          setScreenshotName('');
+                          setScreenshotBytes(0);
+                        }}
+                        title="Remove screenshot"
+                        className="p-1 rounded-[2px] bg-[#2B333E] hover:bg-[#7F1D1D] border border-[#475569] text-[#FCA5A5] hover:text-white cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {error && (
                 <div className="px-2.5 py-2 rounded-[2px] bg-[#7F1D1D]/60 border border-[#EF4444]/60 text-[11px] text-[#FECACA] flex items-start gap-2">
@@ -475,18 +648,18 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
               <button
                 type="submit"
-                disabled={submitting}
-                className="w-full py-2.5 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-60 text-white text-[12.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                disabled={submitting || processingFile || !screenshotDataUrl}
+                className="w-full py-2.5 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-50 text-white text-[12.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
                 {submitting ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Sending Confirmation Request...</span>
+                    <span>Verifying Transaction Screenshot...</span>
                   </>
                 ) : (
                   <>
                     <Mail className="w-3.5 h-3.5" />
-                    <span>Submit UTR for Confirmation</span>
+                    <span>Send Screenshot for Confirmation</span>
                   </>
                 )}
               </button>
@@ -495,7 +668,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
           {step === 'pending' && pending && (
             <div className="flex flex-col gap-3">
-              <div className="flex flex-col items-center text-center py-2">
+              <div className="flex flex-col items-center text-center py-1.5">
                 <div className="w-11 h-11 rounded-full bg-[#0EA5E9]/15 border border-[#0EA5E9]/50 flex items-center justify-center text-[#38BDF8] mb-2">
                   <Clock className="w-5 h-5 animate-pulse" />
                 </div>
@@ -503,14 +676,27 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                   Waiting for Payment Confirmation
                 </h3>
                 <p className="mt-1 text-[11px] text-[#94A3B8] leading-snug">
-                  Jaise hi <strong className="text-[#E2E8F0]">{pending.notifyEmail}</strong> se payment confirm hoga, website apne aap khul jayegi.
+                  Jaise hi <strong className="text-[#E2E8F0]">{pending.notifyEmail}</strong> par aaye email me{' '}
+                  <strong className="text-[#4ADE80]">Confirm Payment</strong> button click hoga, website apne aap open ho jayegi.
                 </p>
               </div>
 
+              {screenshotDataUrl && (
+                <div className="w-full max-h-[170px] rounded-[2px] overflow-hidden bg-[#0B1120] border border-[#334155] flex items-center justify-center">
+                  <img
+                    src={screenshotDataUrl}
+                    alt="Submitted payment screenshot"
+                    className="max-w-full max-h-[170px] w-auto h-auto object-contain block"
+                  />
+                </div>
+              )}
+
               <div className="rounded-[2px] bg-[#161B22] border border-[#334155] divide-y divide-[#2B333E] text-[11.5px]">
-                <div className="px-3 py-2 flex items-center justify-between">
-                  <span className="text-[#94A3B8]">UTR No.</span>
-                  <span className="font-mono font-semibold text-[#FDE047]">{pending.utr}</span>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-[#94A3B8]">Screenshot</span>
+                  <span className="font-medium text-[#FDE047] truncate">
+                    {pending.screenshotName || 'Uploaded'}
+                  </span>
                 </div>
                 <div className="px-3 py-2 flex items-center justify-between">
                   <span className="text-[#94A3B8]">Amount</span>
@@ -522,16 +708,22 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 </div>
               </div>
 
+              {pending.verificationReason && (
+                <div className="px-2.5 py-2 rounded-[2px] bg-[#1E3A5F]/50 border border-[#38BDF8]/40 text-[10.5px] text-[#BAE6FD] leading-snug">
+                  <strong>Auto-Check Result:</strong> {pending.verificationReason}
+                </div>
+              )}
+
               {pending.emailSent ? (
                 <div className="px-2.5 py-2 rounded-[2px] bg-[#14532D]/40 border border-[#22C55E]/50 text-[10.5px] text-[#BBF7D0] leading-snug">
-                  Confirmation email with <strong>Confirm Payment</strong> button has been sent to{' '}
-                  <strong>{pending.notifyEmail}</strong>.
+                  Screenshot photo aur <strong>Confirm Payment</strong> button wala email{' '}
+                  <strong>{pending.notifyEmail}</strong> par bhej diya gaya hai.
                 </div>
               ) : (
                 <div className="px-2.5 py-2 rounded-[2px] bg-[#78350F]/40 border border-[#F59E0B]/50 text-[10.5px] text-[#FDE68A] leading-snug">
                   {pending.smtpConfigured || smtpConfigured
-                    ? 'Request saved, but email delivery failed. The owner can still confirm this UTR directly via Owner Verify below.'
-                    : `Request saved safely. Automatic email to ${pending.notifyEmail} will activate once SMTP email details are added in server settings. Meanwhile, the owner can confirm it right away via Owner Verify below.`}
+                    ? 'Screenshot save ho gaya hai, lekin email deliver nahi hua. Owner neeche Owner Verify Panel me screenshot dekh kar Confirm kar sakte hain.'
+                    : `Screenshot save ho gaya hai. ${pending.notifyEmail} par automatic email bhejne ke liye server settings me SMTP_HOST, SMTP_USER aur SMTP_PASS add karein. Tab tak owner neeche Owner Verify Panel se screenshot dekh kar Confirm kar sakte hain.`}
                 </div>
               )}
 
@@ -550,11 +742,11 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                   onClick={() => {
                     savePendingSession(user.email, null);
                     setPending(null);
-                    setStep('utr');
+                    setStep('screenshot');
                   }}
                   className="px-3 py-2 rounded-[2px] bg-[#1B2129] hover:bg-[#2B333E] border border-[#334155] text-[11px] text-[#94A3B8] hover:text-white cursor-pointer"
                 >
-                  New UTR
+                  Change Photo
                 </button>
               </div>
             </div>
@@ -581,10 +773,10 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
               </div>
               <div>
                 <h3 className="text-[13.5px] font-semibold text-white">
-                  UTR Could Not Be Verified
+                  Screenshot Could Not Be Verified
                 </h3>
                 <p className="mt-1 text-[11px] text-[#94A3B8] leading-snug">
-                  Payment for UTR <span className="font-mono text-[#E2E8F0]">{utr}</span> was not confirmed. Please double-check your UPI receipt and submit again.
+                  Aapka uploaded payment screenshot verify nahi ho saka. Kripya clear payment receipt screenshot dobara upload karein.
                 </p>
               </div>
               <button
@@ -592,11 +784,14 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 onClick={() => {
                   setError('');
                   setPending(null);
-                  setStep('utr');
+                  setScreenshotDataUrl('');
+                  setScreenshotName('');
+                  setScreenshotBytes(0);
+                  setStep('screenshot');
                 }}
                 className="w-full py-2 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] text-white text-[12px] font-semibold cursor-pointer"
               >
-                Re-enter UTR Number
+                Upload Screenshot Again
               </button>
             </div>
           )}

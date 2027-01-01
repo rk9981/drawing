@@ -522,27 +522,52 @@ export interface ExactDrawConfig {
   circleIsDiameter: boolean;
 }
 
-/** Standard CAD color swatches (20 colors) */
+/** Standard CAD color swatches (40 colors) */
 export const CAD_COLORS: Array<{ name: string; hex: string }> = [
+  // Neutrals (8)
   { name: 'White', hex: '#FFFFFF' },
+  { name: 'Silver', hex: '#E2E8F0' },
   { name: 'Light Gray', hex: '#CBD5E1' },
   { name: 'Gray', hex: '#94A3B8' },
   { name: 'Slate', hex: '#64748B' },
+  { name: 'Charcoal', hex: '#334155' },
+  { name: 'Graphite', hex: '#1E293B' },
   { name: 'Ink Black', hex: '#111827' },
+  // Reds & Pinks (8)
+  { name: 'Light Red', hex: '#FCA5A5' },
   { name: 'Red', hex: '#FF4D4D' },
   { name: 'Crimson', hex: '#DC2626' },
-  { name: 'Rose', hex: '#FB7185' },
+  { name: 'Dark Red', hex: '#991B1B' },
+  { name: 'Coral', hex: '#FB7185' },
+  { name: 'Pink', hex: '#F472B6' },
+  { name: 'Hot Pink', hex: '#EC4899' },
+  { name: 'Deep Rose', hex: '#BE185D' },
+  // Oranges, Browns & Yellows (8)
+  { name: 'Peach', hex: '#FDBA74' },
   { name: 'Orange', hex: '#FB923C' },
+  { name: 'Dark Orange', hex: '#EA580C' },
+  { name: 'Brown', hex: '#A16207' },
+  { name: 'Saddle', hex: '#78350F' },
   { name: 'Amber', hex: '#F59E0B' },
+  { name: 'Gold', hex: '#EAB308' },
   { name: 'Yellow', hex: '#FACC15' },
+  // Greens & Teals (8)
+  { name: 'Soft Lime', hex: '#D9F99D' },
   { name: 'Lime', hex: '#A3E635' },
+  { name: 'Light Green', hex: '#86EFAC' },
   { name: 'Green', hex: '#4ADE80' },
   { name: 'Emerald', hex: '#22C55E' },
-  { name: 'Teal', hex: '#2DD4BF' },
+  { name: 'Forest', hex: '#15803D' },
+  { name: 'Mint', hex: '#5EEAD4' },
+  { name: 'Teal', hex: '#14B8A6' },
+  // Blues & Purples (8)
   { name: 'Cyan', hex: '#22D3EE' },
   { name: 'Sky', hex: '#38BDF8' },
   { name: 'Blue', hex: '#60A5FA' },
-  { name: 'Violet', hex: '#A78BFA' },
+  { name: 'Royal Blue', hex: '#2563EB' },
+  { name: 'Navy', hex: '#1E40AF' },
+  { name: 'Lavender', hex: '#C4B5FD' },
+  { name: 'Violet', hex: '#8B5CF6' },
   { name: 'Magenta', hex: '#E879F9' },
 ];
 

@@ -519,13 +519,13 @@ export default function App() {
       const tillStr = new Date(resolvedExpiry).toLocaleDateString('en-IN', {
         dateStyle: 'medium',
       });
-      addLog('info', `₹1 payment confirmed. Access valid for 30 days (until ${tillStr}).`);
+      addLog('info', `₹100 payment confirmed. Access valid for 30 days (until ${tillStr}).`);
       window.setTimeout(() => canvasRef.current?.zoomExtents(), 80);
     },
     [addLog, currentUser, paymentUtr]
   );
 
-  // Automatically lock & show the ₹1 QR screen once the 30-day access period completes
+  // Automatically lock & show the ₹100 QR screen once the 30-day access period completes
   useEffect(() => {
     if (!currentUser || !paymentApproved || !paymentExpiresAt) return;
     const checkExpiry = () => {
@@ -533,7 +533,7 @@ export default function App() {
         saveVerifiedPayment(currentUser.email, null);
         setPaymentApproved(false);
         setPaymentExpired(true);
-        addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
+        addLog('info', '30-day access completed. Please pay ₹100 again to renew access.');
       }
     };
     const reverifyServer = () => {
@@ -563,7 +563,7 @@ export default function App() {
             setPaymentExpiresAt(typeof data.expiresAt === 'number' ? data.expiresAt : null);
             setPaymentExpired(Boolean(data.expired));
             if (data.expired) {
-              addLog('info', '30-day access completed. Please pay ₹1 again to renew access.');
+              addLog('info', '30-day access completed. Please pay ₹100 again to renew access.');
             }
           }
         })

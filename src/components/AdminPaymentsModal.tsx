@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Image as ImageIcon,
   Loader2,
   Lock,
   LogOut,
@@ -18,6 +19,9 @@ export interface AdminPaymentItem {
   userEmail: string;
   amountInr: number;
   utr: string;
+  proofType?: 'screenshot' | 'utr';
+  hasScreenshot?: boolean;
+  screenshotName?: string | null;
   status: 'pending' | 'approved' | 'rejected';
   emailSent: boolean;
   createdAt: number;
@@ -26,6 +30,21 @@ export interface AdminPaymentItem {
   isExpired?: boolean;
   daysRemaining?: number;
   decidedBy?: string;
+  verification?: {
+    checked: boolean;
+    verdict: 'verified' | 'review' | 'rejected' | 'unavailable';
+    autoConfirmed: boolean;
+    detectedStatus: 'success' | 'pending' | 'failed' | 'unknown';
+    detectedAmountInr: number | null;
+    detectedUtr: string | null;
+    detectedApp: string | null;
+    detectedPayee: string | null;
+    looksEdited: boolean;
+    duplicateUtr: boolean;
+    confidence: number;
+    reason: string;
+    checkedAt: number;
+  } | null;
 }
 
 interface AdminPaymentsModalProps {
@@ -41,6 +60,8 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
 }) => {
   const [mode, setMode] = useState<AdminMode>('loading');
   const [notifyEmail, setNotifyEmail] = useState('rkpc2040@gmail.com');
+  const [amountInr, setAmountInr] = useState(100);
+  const [autoVerifyEnabled, setAutoVerifyEnabled] = useState(true);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
 
   // Kept strictly in memory (never written to localStorage or sessionStorage)
@@ -54,7 +75,13 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending');
   const [loadingList, setLoadingList] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [verifyingAll, setVerifyingAll] = useState(false);
+  const [verifyNotice, setVerifyNotice] = useState<string>('');
   const [listError, setListError] = useState('');
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTitle, setPreviewTitle] = useState('');
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
     setMode('loading');
@@ -91,6 +118,8 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
       }
       setPayments(Array.isArray(data.payments) ? data.payments : []);
       if (data.notifyEmail) setNotifyEmail(String(data.notifyEmail));
+      if (typeof data.amountInr === 'number' && data.amountInr > 0) setAmountInr(data.amountInr);
+      if (typeof data.autoVerifyEnabled === 'boolean') setAutoVerifyEnabled(data.autoVerifyEnabled);
       setSmtpConfigured(Boolean(data.smtpConfigured));
     } catch {
       setListError('Network error while loading requests.');
@@ -224,6 +253,120 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     }
   };
 
+  const handleVerifyOne = async (id: string) => {
+    if (!token) return;
+    setVerifyingId(id);
+    setListError('');
+    setVerifyNotice('');
+    try {
+      const res = await fetch(`/api/admin/payments/${encodeURIComponent(id)}/verify`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        setToken(null);
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setListError(data?.error || 'Could not verify screenshot.');
+        return;
+      }
+      const updated = data.payment as AdminPaymentItem;
+      setPayments((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      if (data.autoConfirmed) {
+        setVerifyNotice(`Verified & auto-confirmed ${updated.userEmail}!`);
+        onDecisionMade?.(updated);
+      } else {
+        setVerifyNotice(data?.verification?.reason || 'Needs manual review before confirming.');
+      }
+    } catch {
+      setListError('Network error while verifying screenshot.');
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+
+  const handleVerifyAll = async () => {
+    if (!token) return;
+    setVerifyingAll(true);
+    setListError('');
+    setVerifyNotice('');
+    try {
+      const res = await fetch('/api/admin/payments/verify-all', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        setToken(null);
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setListError(data?.error || 'Could not run auto-verification.');
+        return;
+      }
+      if (Array.isArray(data.payments)) {
+        setPayments(data.payments as AdminPaymentItem[]);
+      }
+      setVerifyNotice(
+        `Checked ${data.checked || 0} pending screenshot(s): ${data.autoConfirmed || 0} auto-confirmed, ${data.needsReview || 0} need manual review.`
+      );
+    } catch {
+      setListError('Network error while checking pending payments.');
+    } finally {
+      setVerifyingAll(false);
+    }
+  };
+
+  const closePreview = () => {
+    if (previewUrl) {
+      try {
+        URL.revokeObjectURL(previewUrl);
+      } catch {
+        // ignore
+      }
+    }
+    setPreviewUrl(null);
+    setPreviewTitle('');
+  };
+
+  const handleViewScreenshot = async (item: AdminPaymentItem) => {
+    if (!token || !item.hasScreenshot) return;
+    setLoadingPreviewId(item.id);
+    setListError('');
+    try {
+      const res = await fetch(`/api/admin/payments/${encodeURIComponent(item.id)}/screenshot`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        setToken(null);
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      if (!res.ok) {
+        setListError('Screenshot could not be loaded.');
+        return;
+      }
+      const blob = await res.blob();
+      if (previewUrl) {
+        try {
+          URL.revokeObjectURL(previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+      setPreviewUrl(URL.createObjectURL(blob));
+      setPreviewTitle(`${item.userName} (${item.userEmail}) — ₹${item.amountInr}`);
+    } catch {
+      setListError('Network error while loading screenshot.');
+    } finally {
+      setLoadingPreviewId(null);
+    }
+  };
+
   const counts = {
     all: payments.length,
     pending: payments.filter((p) => p.status === 'pending').length,
@@ -290,7 +433,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
             ) : mode === 'unclaimed' ? (
               <form onSubmit={handleClaim} className="flex flex-col gap-3">
                 <div className="p-3 rounded-[2px] bg-[#16304A]/60 border border-[#0EA5E9]/40 text-[11px] text-[#BAE6FD] leading-snug">
-                  <strong>First-time Owner Setup:</strong> Create your private Admin Passcode to verify ₹1 UPI payments here. Once set, this setup locks automatically.
+                  <strong>First-time Owner Setup:</strong> Create your private Admin Passcode to verify ₹{amountInr} UPI payments here. Once set, this setup locks automatically.
                 </div>
                 <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
                   <span>New Admin Passcode (min 6 characters)</span>
@@ -338,7 +481,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
             ) : (
               <form onSubmit={handleLogin} className="flex flex-col gap-3">
                 <p className="text-[11.5px] text-[#94A3B8] leading-snug">
-                  Enter your Admin Passcode to review submitted ₹1 UPI UTR numbers and unlock user accounts.
+                  Enter your Admin Passcode to review uploaded ₹{amountInr} payment screenshots and unlock user accounts.
                 </p>
                 <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
                   <span>Admin Passcode</span>
@@ -374,27 +517,57 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
           <div className="flex flex-col min-h-0 flex-1">
             {/* SMTP Notice + Controls */}
             <div className="px-4 py-2.5 bg-[#1B2129]/70 border-b border-[#334155] flex flex-wrap items-center justify-between gap-2">
-              <div
-                className={`text-[10.5px] px-2 py-0.5 rounded-[2px] border ${
-                  smtpConfigured
-                    ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#BBF7D0]'
-                    : 'bg-[#78350F]/40 border-[#F59E0B]/40 text-[#FDE68A]'
-                }`}
-              >
-                {smtpConfigured
-                  ? `Auto-email enabled → ${notifyEmail}`
-                  : `SMTP email not set yet (add SMTP_HOST, SMTP_USER, SMTP_PASS in Settings → Secrets for auto emails)`}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  className={`text-[10.5px] px-2 py-0.5 rounded-[2px] border ${
+                    autoVerifyEnabled
+                      ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#BBF7D0]'
+                      : 'bg-[#78350F]/40 border-[#F59E0B]/40 text-[#FDE68A]'
+                  }`}
+                >
+                  {autoVerifyEnabled
+                    ? `Auto-Verify ON (₹${amountInr}+)`
+                    : 'Manual verify only'}
+                </div>
+                <div
+                  className={`text-[10.5px] px-2 py-0.5 rounded-[2px] border ${
+                    smtpConfigured
+                      ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#BBF7D0]'
+                      : 'bg-[#78350F]/40 border-[#F59E0B]/40 text-[#FDE68A]'
+                  }`}
+                >
+                  {smtpConfigured
+                    ? `Email → ${notifyEmail}`
+                    : 'SMTP email not set'}
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => void loadPayments(token)}
-                disabled={loadingList}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[2px] bg-[#2B333E] hover:bg-[#3B4656] border border-[#475569] text-[11px] text-[#E2E8F0] cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${loadingList ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                {counts.pending > 0 && autoVerifyEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyAll()}
+                    disabled={verifyingAll || loadingList}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[2px] bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-60 border border-[#38BDF8]/50 text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    {verifyingAll ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="w-3 h-3" />
+                    )}
+                    <span>{verifyingAll ? 'Checking...' : 'Auto-Check Pending'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadPayments(token)}
+                  disabled={loadingList}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[2px] bg-[#2B333E] hover:bg-[#3B4656] border border-[#475569] text-[11px] text-[#E2E8F0] cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingList ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
             </div>
 
             {/* Filter tabs */}
@@ -414,6 +587,13 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                 </button>
               ))}
             </div>
+
+            {verifyNotice && (
+              <div className="mx-4 mt-3 px-2.5 py-2 rounded-[2px] bg-[#1E3A5F]/60 border border-[#38BDF8]/50 text-[11px] text-[#BAE6FD] flex items-center gap-2">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#38BDF8]" />
+                <span>{verifyNotice}</span>
+              </div>
+            )}
 
             {listError && (
               <div className="mx-4 mt-3 px-2.5 py-2 rounded-[2px] bg-[#7F1D1D]/60 border border-[#EF4444]/60 text-[11px] text-[#FECACA] flex items-center gap-2">
@@ -448,7 +628,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-[13px] font-bold text-[#FDE047] select-text">
-                            {item.utr}
+                            {item.utr || (item.hasScreenshot ? 'Screenshot Proof' : 'Payment')}
                           </span>
                           <span className="text-[11px] font-semibold text-[#4ADE80]">
                             ₹{item.amountInr}
@@ -467,7 +647,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                             {item.status === 'approved'
                               ? item.isExpired
                                 ? 'Expired'
-                                : `Active · ${item.daysRemaining ?? 30}d`
+                                : `${item.decidedBy === 'auto-verify' ? 'Auto-Confirmed' : 'Active'} · ${item.daysRemaining ?? 30}d`
                               : item.status}
                           </span>
                         </div>
@@ -475,7 +655,27 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                           {item.userName}{' '}
                           <span className="text-[#94A3B8]">({item.userEmail})</span>
                         </div>
-                        <div className="mt-0.5 text-[10px] text-[#64748B] flex flex-wrap items-center gap-x-2">
+                        {item.verification && (
+                          <div
+                            className={`mt-1.5 px-2 py-1 rounded-[2px] text-[10px] leading-snug border ${
+                              item.verification.verdict === 'verified'
+                                ? 'bg-[#14532D]/35 border-[#22C55E]/40 text-[#BBF7D0]'
+                                : item.verification.verdict === 'rejected'
+                                  ? 'bg-[#7F1D1D]/35 border-[#EF4444]/40 text-[#FECACA]'
+                                  : 'bg-[#78350F]/35 border-[#F59E0B]/40 text-[#FDE68A]'
+                            }`}
+                          >
+                            <strong>
+                              {item.verification.verdict === 'verified'
+                                ? 'Auto-Verified:'
+                                : item.verification.verdict === 'rejected'
+                                  ? 'Flagged:'
+                                  : 'Review:'}
+                            </strong>{' '}
+                            {item.verification.reason}
+                          </div>
+                        )}
+                        <div className="mt-1 text-[10px] text-[#64748B] flex flex-wrap items-center gap-x-2">
                           <span className="font-mono">{item.id}</span>
                           <span>•</span>
                           <span>{created}</span>
@@ -495,11 +695,41 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {item.hasScreenshot && (
+                          <button
+                            type="button"
+                            disabled={loadingPreviewId === item.id}
+                            onClick={() => void handleViewScreenshot(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[2px] bg-[#1E3A5F] hover:bg-[#2563EB] border border-[#38BDF8]/50 disabled:opacity-60 text-[#E0F2FE] text-[11px] font-medium cursor-pointer"
+                          >
+                            {loadingPreviewId === item.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ImageIcon className="w-3.5 h-3.5" />
+                            )}
+                            <span>View Photo</span>
+                          </button>
+                        )}
+                        {item.hasScreenshot && item.status === 'pending' && autoVerifyEnabled && (
+                          <button
+                            type="button"
+                            disabled={verifyingId === item.id || busy}
+                            onClick={() => void handleVerifyOne(item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[2px] bg-[#0284C7] hover:bg-[#0369A1] border border-[#38BDF8]/50 disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            {verifyingId === item.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                            )}
+                            <span>Auto-Check</span>
+                          </button>
+                        )}
                         {item.status !== 'approved' && (
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || verifyingId === item.id}
                             onClick={() => void handleDecide(item.id, 'approved')}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[2px] bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-60 text-white text-[11px] font-semibold cursor-pointer"
                           >
@@ -510,7 +740,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                         {item.status !== 'rejected' && (
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || verifyingId === item.id}
                             onClick={() => void handleDecide(item.id, 'rejected')}
                             className="px-2.5 py-1.5 rounded-[2px] bg-[#2B333E] hover:bg-[#7F1D1D] border border-[#EF4444]/50 disabled:opacity-60 text-[#FCA5A5] hover:text-white text-[11px] font-medium cursor-pointer"
                           >
@@ -526,6 +756,35 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
           </div>
         )}
       </div>
+
+      {previewUrl && (
+        <div
+          className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-black/85"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) closePreview();
+          }}
+        >
+          <div className="max-w-[520px] w-full bg-[#1B2129] border border-[#475569] rounded-[4px] shadow-2xl overflow-hidden">
+            <div className="px-3.5 py-2.5 bg-[#0F172A] border-b border-[#334155] flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold text-white truncate">{previewTitle}</span>
+              <button
+                type="button"
+                onClick={closePreview}
+                className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 bg-[#0B1120] flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={previewUrl}
+                alt="Uploaded payment screenshot"
+                className="max-w-full max-h-[70vh] object-contain block rounded-[2px]"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

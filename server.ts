@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
+import { GoogleGenAI } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -12,16 +13,43 @@ const rawNotifyEmail = (process.env.ADMIN_NOTIFY_EMAIL || '').trim();
 const ADMIN_NOTIFY_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawNotifyEmail)
   ? rawNotifyEmail
   : 'rkpc2040@gmail.com';
-const PAYMENT_AMOUNT_INR = 1;
+const EXPECTED_PAYEE_UPI = (process.env.PAYMENT_UPI_ID || '').trim().toLowerCase();
+const PAYMENT_AMOUNT_INR = 100;
 const PAYMENT_VALIDITY_DAYS = 30;
 const PAYMENT_VALIDITY_MS = PAYMENT_VALIDITY_DAYS * 24 * 60 * 60 * 1000;
 const TOKEN_SECRET = process.env.PAYMENT_TOKEN_SECRET || crypto.randomBytes(32).toString('hex');
 
+const aiClient = process.env.GEMINI_API_KEY?.trim()
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY.trim(),
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
 const DATA_DIR = path.resolve(process.cwd(), 'data');
+const SCREENSHOTS_DIR = path.resolve(DATA_DIR, 'screenshots');
 const PAYMENTS_FILE = path.resolve(DATA_DIR, 'payments.json');
 const ADMIN_FILE = path.resolve(DATA_DIR, 'admin.json');
+const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024; // 4 MB decoded
 
 type PaymentStatus = 'pending' | 'approved' | 'rejected';
+
+interface PaymentVerificationResult {
+  checked: boolean;
+  verdict: 'verified' | 'review' | 'rejected' | 'unavailable';
+  autoConfirmed: boolean;
+  isPaymentReceipt: boolean;
+  detectedStatus: 'success' | 'pending' | 'failed' | 'unknown';
+  detectedAmountInr: number | null;
+  detectedUtr: string | null;
+  detectedApp: string | null;
+  detectedPayee: string | null;
+  looksEdited: boolean;
+  duplicateUtr: boolean;
+  confidence: number;
+  reason: string;
+  checkedAt: number;
+}
 
 interface StoredPaymentRequest {
   id: string;
@@ -29,7 +57,11 @@ interface StoredPaymentRequest {
   userName: string;
   userEmail: string;
   amountInr: number;
-  utr: string;
+  utr?: string;
+  proofType?: 'screenshot' | 'utr';
+  screenshotFile?: string;
+  screenshotMime?: string;
+  screenshotName?: string;
   status: PaymentStatus;
   pollTokenHash: string;
   actionTokenHash: string;
@@ -39,6 +71,7 @@ interface StoredPaymentRequest {
   decidedAt?: number;
   expiresAt?: number;
   decidedBy?: string;
+  verification?: PaymentVerificationResult;
 }
 
 function getPaymentExpiry(item: StoredPaymentRequest): number | null {
@@ -79,11 +112,66 @@ function ensureDataDir(): void {
   }
 }
 
+function ensureScreenshotsDir(): void {
+  ensureDataDir();
+  if (!fs.existsSync(SCREENSHOTS_DIR)) {
+    fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+  }
+}
+
 function assertInsideDataDir(filePath: string): void {
   const resolved = path.resolve(filePath);
   if (!resolved.startsWith(DATA_DIR + path.sep)) {
     throw new Error('Invalid storage path');
   }
+}
+
+function resolveScreenshotPath(fileName: string): string | null {
+  if (!fileName || !/^[A-Za-z0-9._-]+\.(png|jpg|webp)$/i.test(fileName)) return null;
+  const resolved = path.resolve(SCREENSHOTS_DIR, path.basename(fileName));
+  if (!resolved.startsWith(SCREENSHOTS_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function detectImageType(buf: Buffer): { ext: 'png' | 'jpg' | 'webp'; mime: string } | null {
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+function parseScreenshotDataUrl(
+  raw: string
+): { buf: Buffer; ext: 'png' | 'jpg' | 'webp'; mime: string } | null {
+  const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw.trim());
+  if (!match) return null;
+  const base64Clean = match[2].replace(/\s+/g, '');
+  if (!base64Clean) return null;
+  const buf = Buffer.from(base64Clean, 'base64');
+  if (buf.length < 32 || buf.length > MAX_SCREENSHOT_BYTES) return null;
+  const detected = detectImageType(buf);
+  if (!detected) return null;
+  return { buf, ext: detected.ext, mime: detected.mime };
 }
 
 function readPayments(): StoredPaymentRequest[] {
@@ -223,6 +311,245 @@ function resolveAppBaseUrl(req: Request): string {
   return `${proto}://${host}`.replace(/\/+$/, '');
 }
 
+async function verifyPaymentScreenshot(opts: {
+  buf: Buffer;
+  mime: string;
+  expectedAmountInr: number;
+  existingItems: StoredPaymentRequest[];
+  excludeId?: string;
+}): Promise<PaymentVerificationResult> {
+  const checkedAt = Date.now();
+  if (!aiClient) {
+    return {
+      checked: false,
+      verdict: 'unavailable',
+      autoConfirmed: false,
+      isPaymentReceipt: false,
+      detectedStatus: 'unknown',
+      detectedAmountInr: null,
+      detectedUtr: null,
+      detectedApp: null,
+      detectedPayee: null,
+      looksEdited: false,
+      duplicateUtr: false,
+      confidence: 0,
+      reason: 'Auto-verification service is not configured on this server.',
+      checkedAt,
+    };
+  }
+
+  try {
+    const interaction = await aiClient.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction:
+        'You are a strict Indian UPI payment receipt auditor. Inspect the image carefully and report only what is clearly visible. Never guess missing digits or assume success. Set looksEdited=true if text alignment, fonts, colors, overlays, crops, or status badges appear altered or fabricated. Set isPaymentReceipt=false for QR screens, home screens, balance screens, chat screenshots, or unrelated photos.',
+      generation_config: { thinking_level: 'low' },
+      input: [
+        {
+          type: 'image',
+          mime_type: opts.mime,
+          data: opts.buf.toString('base64'),
+        },
+        {
+          type: 'text',
+          text: `Verify whether this image is a genuine, completed UPI payment receipt of at least ₹${opts.expectedAmountInr}. Extract exact paid amount in INR, payment status (success/pending/failed/unknown), UTR/UPI Ref/Transaction ID (digits/letters with no spaces), app name, recipient/payee text or UPI ID, whether anything looks edited/tampered, confidence (0 to 1), and a short one-sentence reason.`,
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            isPaymentReceipt: { type: 'boolean' },
+            paymentStatus: { type: 'string', enum: ['success', 'pending', 'failed', 'unknown'] },
+            amountInr: { type: ['number', 'null'] },
+            utr: { type: 'string' },
+            appName: { type: 'string' },
+            payee: { type: 'string' },
+            looksEdited: { type: 'boolean' },
+            confidence: { type: 'number' },
+            reason: { type: 'string' },
+          },
+          required: [
+            'isPaymentReceipt',
+            'paymentStatus',
+            'amountInr',
+            'utr',
+            'appName',
+            'payee',
+            'looksEdited',
+            'confidence',
+            'reason',
+          ],
+        },
+      },
+    });
+
+    const rawText = (interaction.output_text || '').trim();
+    const parsed = JSON.parse(rawText) as {
+      isPaymentReceipt?: boolean;
+      paymentStatus?: string;
+      amountInr?: number | null;
+      utr?: string;
+      appName?: string;
+      payee?: string;
+      looksEdited?: boolean;
+      confidence?: number;
+      reason?: string;
+    };
+
+    const isPaymentReceipt = Boolean(parsed.isPaymentReceipt);
+    const rawStatus = String(parsed.paymentStatus || 'unknown').toLowerCase();
+    const detectedStatus: PaymentVerificationResult['detectedStatus'] =
+      rawStatus === 'success' || rawStatus === 'pending' || rawStatus === 'failed'
+        ? rawStatus
+        : 'unknown';
+    const detectedAmountInr =
+      typeof parsed.amountInr === 'number' && Number.isFinite(parsed.amountInr)
+        ? Math.round(parsed.amountInr * 100) / 100
+        : null;
+    const rawUtr = normalizeUtr(String(parsed.utr || ''));
+    const detectedUtr = rawUtr && isValidUtr(rawUtr) ? rawUtr : null;
+    const detectedApp = String(parsed.appName || '').trim().slice(0, 60) || null;
+    const detectedPayee = String(parsed.payee || '').trim().slice(0, 120) || null;
+    const looksEdited = Boolean(parsed.looksEdited);
+    const confidence =
+      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+        ? Math.min(1, Math.max(0, parsed.confidence))
+        : 0;
+
+    const duplicateUtr = Boolean(
+      detectedUtr &&
+        opts.existingItems.some(
+          (p) =>
+            p.id !== opts.excludeId &&
+            p.status !== 'rejected' &&
+            p.utr &&
+            normalizeUtr(p.utr) === detectedUtr
+        )
+    );
+
+    const payeeMismatch = Boolean(
+      EXPECTED_PAYEE_UPI &&
+        (!detectedPayee || !detectedPayee.toLowerCase().includes(EXPECTED_PAYEE_UPI))
+    );
+
+    const reasons: string[] = [];
+    let verdict: PaymentVerificationResult['verdict'] = 'review';
+
+    if (!isPaymentReceipt) {
+      verdict = 'rejected';
+      reasons.push('Image is not a valid UPI payment receipt screenshot.');
+    } else if (looksEdited) {
+      verdict = 'rejected';
+      reasons.push('Screenshot shows possible editing or tampering.');
+    } else if (detectedStatus === 'failed') {
+      verdict = 'rejected';
+      reasons.push('Transaction status shows Failed.');
+    } else if (duplicateUtr) {
+      verdict = 'rejected';
+      reasons.push(`UTR ${detectedUtr} was already used in an earlier request.`);
+    } else if (detectedAmountInr !== null && detectedAmountInr < opts.expectedAmountInr) {
+      verdict = 'rejected';
+      reasons.push(`Paid amount ₹${detectedAmountInr} is less than required ₹${opts.expectedAmountInr}.`);
+    } else if (detectedStatus !== 'success') {
+      verdict = 'review';
+      reasons.push(`Transaction status is "${detectedStatus}" (not yet completed).`);
+    } else if (detectedAmountInr === null) {
+      verdict = 'review';
+      reasons.push('Could not clearly read the payment amount.');
+    } else if (!detectedUtr) {
+      verdict = 'review';
+      reasons.push('Could not clearly read a valid UTR / Transaction ID.');
+    } else if (payeeMismatch) {
+      verdict = 'review';
+      reasons.push(`Recipient did not clearly match expected UPI ID (${EXPECTED_PAYEE_UPI}).`);
+    } else if (confidence < 0.85) {
+      verdict = 'review';
+      reasons.push('Screenshot clarity or verification confidence is below auto-confirm threshold.');
+    } else {
+      verdict = 'verified';
+      reasons.push(
+        `Verified ₹${detectedAmountInr} successful payment${detectedApp ? ` via ${detectedApp}` : ''} (Ref: ${detectedUtr}).`
+      );
+    }
+
+    const aiReason = String(parsed.reason || '').trim().slice(0, 180);
+    const reason = reasons.join(' ') || aiReason || 'Manual review recommended.';
+
+    return {
+      checked: true,
+      verdict,
+      autoConfirmed: verdict === 'verified',
+      isPaymentReceipt,
+      detectedStatus,
+      detectedAmountInr,
+      detectedUtr,
+      detectedApp,
+      detectedPayee,
+      looksEdited,
+      duplicateUtr,
+      confidence,
+      reason,
+      checkedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Verification check failed';
+    return {
+      checked: false,
+      verdict: 'unavailable',
+      autoConfirmed: false,
+      isPaymentReceipt: false,
+      detectedStatus: 'unknown',
+      detectedAmountInr: null,
+      detectedUtr: null,
+      detectedApp: null,
+      detectedPayee: null,
+      looksEdited: false,
+      duplicateUtr: false,
+      confidence: 0,
+      reason: `Auto-check unavailable (${msg.slice(0, 100)}). Manual review needed.`,
+      checkedAt,
+    };
+  }
+}
+
+function renderVerificationSummaryHtml(v?: PaymentVerificationResult): string {
+  if (!v) return '';
+  const bg =
+    v.verdict === 'verified'
+      ? '#14532d'
+      : v.verdict === 'rejected'
+        ? '#7f1d1d'
+        : '#78350f';
+  const border =
+    v.verdict === 'verified'
+      ? '#22c55e'
+      : v.verdict === 'rejected'
+        ? '#ef4444'
+        : '#f59e0b';
+  const label =
+    v.verdict === 'verified'
+      ? 'AUTO-VERIFIED & CONFIRMED'
+      : v.verdict === 'rejected'
+        ? 'AUTO-CHECK FLAGGED'
+        : v.verdict === 'unavailable'
+          ? 'MANUAL CHECK NEEDED'
+          : 'NEEDS REVIEW';
+  const bits: string[] = [];
+  if (v.detectedAmountInr !== null) bits.push(`Amount: ₹${v.detectedAmountInr}`);
+  if (v.detectedStatus !== 'unknown') bits.push(`Status: ${v.detectedStatus.toUpperCase()}`);
+  if (v.detectedUtr) bits.push(`UTR: ${v.detectedUtr}`);
+  if (v.detectedApp) bits.push(`App: ${v.detectedApp}`);
+  return `<div style="margin-top:14px;padding:10px 12px;background:${bg};border:1px solid ${border};border-radius:6px;font-size:12px;color:#f8fafc;line-height:1.45;">
+    <div style="font-weight:700;margin-bottom:3px;">${escapeHtml(label)}</div>
+    <div>${escapeHtml(v.reason)}</div>
+    ${bits.length > 0 ? `<div style="margin-top:4px;font-family:monospace;font-size:11px;color:#e2e8f0;">${escapeHtml(bits.join(' • '))}</div>` : ''}
+  </div>`;
+}
+
 async function sendPaymentEmail(
   reqItem: StoredPaymentRequest,
   actionToken: string,
@@ -246,18 +573,36 @@ async function sendPaymentEmail(
 
   const safeName = escapeHtml(reqItem.userName);
   const safeEmail = escapeHtml(reqItem.userEmail);
-  const safeUtr = escapeHtml(reqItem.utr);
+  const safeUtr = escapeHtml(reqItem.utr || '');
   const safeId = escapeHtml(reqItem.id);
   const safeUrl = escapeHtml(actionUrl);
+
+  const screenshotPath = reqItem.screenshotFile ? resolveScreenshotPath(reqItem.screenshotFile) : null;
+  const hasScreenshotFile = Boolean(screenshotPath && fs.existsSync(screenshotPath));
+  const proofLabel = hasScreenshotFile
+    ? 'Payment Screenshot Attached'
+    : reqItem.utr
+      ? `UTR ${reqItem.utr}`
+      : 'Payment Proof';
+
+  const screenshotBlock = hasScreenshotFile
+    ? `<div style="margin-top:16px;padding:12px;background:#0f172a;border:1px solid #334155;border-radius:6px;text-align:center;">
+         <div style="margin-bottom:8px;color:#94a3b8;font-size:11px;font-weight:bold;text-transform:uppercase;letter-spacing:0.5px;">Uploaded Payment Screenshot</div>
+         <img src="cid:payment-screenshot" alt="Payment Screenshot" style="max-width:100%;max-height:460px;border-radius:4px;border:1px solid #475569;display:inline-block;" />
+       </div>`
+    : '';
+
+  const isAutoApproved = reqItem.status === 'approved' && reqItem.decidedBy === 'auto-verify';
+  const verificationBlock = renderVerificationSummaryHtml(reqItem.verification);
 
   const html = `
   <!doctype html>
   <html>
     <body style="margin:0;padding:24px;background:#0f172a;font-family:Arial,sans-serif;color:#e2e8f0;">
-      <div style="max-width:540px;margin:0 auto;background:#1e293b;border:1px solid #334155;border-radius:8px;overflow:hidden;">
+      <div style="max-width:560px;margin:0 auto;background:#1e293b;border:1px solid #334155;border-radius:8px;overflow:hidden;">
         <div style="padding:18px 22px;background:#0b1120;border-bottom:1px solid #334155;">
-          <h2 style="margin:0;color:#38bdf8;font-size:18px;">DraftLine CAD — Payment Verification Request</h2>
-          <p style="margin:4px 0 0;color:#94a3b8;font-size:12px;">A user submitted a ₹${reqItem.amountInr} UPI payment UTR for approval.</p>
+          <h2 style="margin:0;color:${isAutoApproved ? '#4ade80' : '#38bdf8'};font-size:18px;">DraftLine CAD — ${isAutoApproved ? 'Payment Auto-Confirmed' : 'Payment Verification Request'}</h2>
+          <p style="margin:4px 0 0;color:#94a3b8;font-size:12px;">${isAutoApproved ? `A ₹${reqItem.amountInr} payment screenshot passed automatic verification and the user was unlocked.` : `A user uploaded a ₹${reqItem.amountInr} payment proof for approval.`}</p>
         </div>
         <div style="padding:22px;">
           <table style="width:100%;border-collapse:collapse;font-size:13px;color:#e2e8f0;">
@@ -274,9 +619,17 @@ async function sendPaymentEmail(
               <td style="padding:8px 0;color:#4ade80;font-weight:bold;">₹${reqItem.amountInr} (INR)</td>
             </tr>
             <tr>
-              <td style="padding:8px 0;color:#94a3b8;">UTR / Ref No.</td>
-              <td style="padding:8px 0;font-family:monospace;font-size:15px;color:#fde047;font-weight:bold;">${safeUtr}</td>
+              <td style="padding:8px 0;color:#94a3b8;">Verification Proof</td>
+              <td style="padding:8px 0;color:#fde047;font-weight:bold;">${hasScreenshotFile ? 'Screenshot Photo (see below)' : safeUtr || 'Screenshot'}</td>
             </tr>
+            ${
+              safeUtr
+                ? `<tr>
+                     <td style="padding:8px 0;color:#94a3b8;">UTR / Ref No.</td>
+                     <td style="padding:8px 0;font-family:monospace;font-size:14px;color:#fde047;font-weight:bold;">${safeUtr}</td>
+                   </tr>`
+                : ''
+            }
             <tr>
               <td style="padding:8px 0;color:#94a3b8;">Request ID</td>
               <td style="padding:8px 0;font-family:monospace;font-size:12px;">${safeId}</td>
@@ -286,13 +639,19 @@ async function sendPaymentEmail(
               <td style="padding:8px 0;font-size:12px;">${escapeHtml(timeStr)}</td>
             </tr>
           </table>
+          ${verificationBlock}
+          ${screenshotBlock}
           <div style="margin-top:22px;text-align:center;">
-            <a href="${safeUrl}" style="display:inline-block;padding:12px 24px;background:#16a34a;color:#ffffff;text-decoration:none;font-weight:bold;border-radius:6px;font-size:14px;">
-              Review &amp; Confirm Payment
+            <a href="${safeUrl}" style="display:inline-block;padding:13px 28px;background:${isAutoApproved ? '#0284c7' : '#16a34a'};color:#ffffff;text-decoration:none;font-weight:bold;border-radius:6px;font-size:15px;">
+              ${isAutoApproved ? 'Review Payment Details' : 'Confirm Payment & Open Website'}
             </a>
           </div>
-          <p style="margin:18px 0 0;color:#94a3b8;font-size:11px;line-height:1.5;">
-            Click the button above after verifying ₹${reqItem.amountInr} with UTR <strong>${safeUtr}</strong> in your UPI/bank app. Once confirmed, DraftLine CAD will automatically unlock for ${safeEmail}.
+          <p style="margin:16px 0 0;color:#94a3b8;font-size:11px;line-height:1.5;text-align:center;">
+            ${
+              isAutoApproved
+                ? `Please verify ₹${reqItem.amountInr} in your UPI/bank app. If money did not arrive, open the link above to revoke/reject access.`
+                : `Verify ₹${reqItem.amountInr} in your UPI/bank app, then click <strong>Confirm Payment</strong> above. Once confirmed, DraftLine CAD unlocks automatically for <strong>${safeEmail}</strong> for ${PAYMENT_VALIDITY_DAYS} days.`
+            }
           </p>
         </div>
       </div>
@@ -300,15 +659,28 @@ async function sendPaymentEmail(
   </html>`;
 
   const text = [
-    `DraftLine CAD - Payment Verification Request`,
+    `DraftLine CAD - ${isAutoApproved ? 'Payment Auto-Confirmed' : 'Payment Verification Request'}`,
     `User: ${reqItem.userName} (${reqItem.userEmail})`,
     `Amount: INR ${reqItem.amountInr}`,
-    `UTR / Ref No.: ${reqItem.utr}`,
+    `Proof: ${proofLabel}`,
+    ...(reqItem.verification?.reason ? [`Check: ${reqItem.verification.reason}`] : []),
     `Request ID: ${reqItem.id}`,
     ``,
-    `Open this link to Confirm or Reject:`,
+    `Open this link to Review / Confirm / Reject:`,
     actionUrl,
   ].join('\n');
+
+  const attachments =
+    hasScreenshotFile && screenshotPath
+      ? [
+          {
+            filename: reqItem.screenshotName || `${reqItem.id}.${path.extname(screenshotPath).replace('.', '') || 'png'}`,
+            path: screenshotPath,
+            contentType: reqItem.screenshotMime || 'image/png',
+            cid: 'payment-screenshot',
+          },
+        ]
+      : undefined;
 
   try {
     const transporter = nodemailer.createTransport({
@@ -320,9 +692,12 @@ async function sendPaymentEmail(
     await transporter.sendMail({
       from,
       to: ADMIN_NOTIFY_EMAIL,
-      subject: `[DraftLine CAD] Confirm ₹${reqItem.amountInr} Payment — UTR ${reqItem.utr}`,
+      subject: isAutoApproved
+        ? `[DraftLine CAD] Auto-Confirmed ₹${reqItem.amountInr} Payment — ${reqItem.userName} (${proofLabel})`
+        : `[DraftLine CAD] Confirm ₹${reqItem.amountInr} Payment — ${reqItem.userName} (${proofLabel})`,
       text,
       html,
+      attachments,
     });
     return { sent: true };
   } catch (err) {
@@ -340,7 +715,10 @@ function sanitizePaymentForAdmin(item: StoredPaymentRequest) {
     userName: item.userName,
     userEmail: item.userEmail,
     amountInr: item.amountInr,
-    utr: item.utr,
+    utr: item.utr || '',
+    proofType: item.proofType || (item.screenshotFile ? 'screenshot' : 'utr'),
+    hasScreenshot: Boolean(item.screenshotFile),
+    screenshotName: item.screenshotName || null,
     status: item.status,
     emailSent: item.emailSent,
     createdAt: item.createdAt,
@@ -349,6 +727,7 @@ function sanitizePaymentForAdmin(item: StoredPaymentRequest) {
     isExpired,
     daysRemaining: getDaysRemaining(expiresAt, now),
     decidedBy: item.decidedBy,
+    verification: item.verification ?? null,
   };
 }
 
@@ -443,6 +822,192 @@ async function startServer() {
     }
   );
 
+  // Submit payment screenshot (or optional legacy UTR) for ₹100 verification — route-scoped 8mb JSON limit
+  app.post(
+    '/api/payments/submit',
+    express.json({ limit: '8mb' }),
+    async (req: Request, res: Response) => {
+      const userId = String(req.body?.userId || '').trim().slice(0, 80);
+      const userName = String(req.body?.userName || '').trim().slice(0, 80);
+      const userEmail = String(req.body?.userEmail || '').trim().toLowerCase();
+      const rawScreenshot = String(req.body?.screenshotDataUrl || '').trim();
+      const rawScreenshotName = String(req.body?.screenshotName || '').trim();
+      const rawUtr = String(req.body?.utr || '').trim();
+      const utr = rawUtr ? normalizeUtr(rawUtr) : '';
+
+      if (!userId || !userName || !isValidEmail(userEmail)) {
+        res.status(400).json({ error: 'Valid account details are required.' });
+        return;
+      }
+
+      const initialItems = readPayments();
+      const now = Date.now();
+
+      // If user already has an active (non-expired 30-day) payment, let them right in
+      const existingApproved = initialItems
+        .filter((p) => p.userEmail === userEmail && isPaymentActive(p, now))
+        .sort((a, b) => (getPaymentExpiry(b) || 0) - (getPaymentExpiry(a) || 0))[0];
+      if (existingApproved) {
+        const expiresAt = getPaymentExpiry(existingApproved);
+        res.json({
+          alreadyApproved: true,
+          status: 'approved',
+          requestId: existingApproved.id,
+          utr: existingApproved.utr || null,
+          approvedAt: existingApproved.decidedAt || existingApproved.createdAt,
+          expiresAt,
+          daysRemaining: getDaysRemaining(expiresAt, now),
+          validityDays: PAYMENT_VALIDITY_DAYS,
+          emailSent: false,
+          smtpConfigured: isSmtpConfigured(),
+        });
+        return;
+      }
+
+      let parsedImg: { buf: Buffer; ext: 'png' | 'jpg' | 'webp'; mime: string } | null = null;
+      if (rawScreenshot) {
+        parsedImg = parseScreenshotDataUrl(rawScreenshot);
+        if (!parsedImg) {
+          res.status(400).json({
+            error: 'Please upload a valid PNG, JPG, or WEBP payment screenshot (max 4 MB).',
+          });
+          return;
+        }
+      } else if (!utr || !isValidUtr(utr)) {
+        res.status(400).json({
+          error: `Please upload your ₹${PAYMENT_AMOUNT_INR} payment screenshot photo.`,
+        });
+        return;
+      }
+
+      if (utr) {
+        const duplicate = initialItems.find((p) => p.utr === utr && p.status !== 'rejected');
+        if (duplicate) {
+          res.status(409).json({
+            error:
+              duplicate.userEmail === userEmail
+                ? duplicate.status === 'approved'
+                  ? 'This payment proof was already used for a previous 30-day cycle.'
+                  : 'This payment proof is already submitted and waiting for confirmation.'
+                : 'This UTR number has already been used for another verification request.',
+          });
+          return;
+        }
+      }
+
+      const requestId = `PAY-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const pollToken = crypto.randomBytes(24).toString('hex');
+      const actionToken = crypto.randomBytes(32).toString('hex');
+
+      let screenshotFile: string | undefined;
+      let screenshotMime: string | undefined;
+      let screenshotName: string | undefined;
+      if (parsedImg) {
+        ensureScreenshotsDir();
+        const fileName = `${requestId}.${parsedImg.ext}`;
+        const fullPath = resolveScreenshotPath(fileName);
+        if (!fullPath) {
+          res.status(500).json({ error: 'Could not save screenshot.' });
+          return;
+        }
+        fs.writeFileSync(fullPath, parsedImg.buf);
+        screenshotFile = fileName;
+        screenshotMime = parsedImg.mime;
+        const safeBase =
+          rawScreenshotName
+            .replace(/\.[a-z0-9]+$/i, '')
+            .replace(/[^a-z0-9_-]+/gi, '_')
+            .slice(0, 48) || 'payment_screenshot';
+        screenshotName = `${safeBase}.${parsedImg.ext}`;
+      }
+
+      // Run strict automatic screenshot verification before saving & emailing
+      let verification: PaymentVerificationResult | undefined;
+      if (parsedImg) {
+        verification = await verifyPaymentScreenshot({
+          buf: parsedImg.buf,
+          mime: parsedImg.mime,
+          expectedAmountInr: PAYMENT_AMOUNT_INR,
+          existingItems: initialItems,
+        });
+      }
+
+      // Re-read latest items right before writing to avoid overwriting concurrent updates
+      const latestItems = readPayments();
+      const verifiedUtr = verification?.detectedUtr || '';
+      if (
+        verification &&
+        verifiedUtr &&
+        latestItems.some((p) => p.status !== 'rejected' && p.utr && normalizeUtr(p.utr) === verifiedUtr)
+      ) {
+        verification = {
+          ...verification,
+          verdict: 'rejected',
+          autoConfirmed: false,
+          duplicateUtr: true,
+          reason: `UTR ${verifiedUtr} was already used in an earlier request.`,
+        };
+      }
+
+      const autoApproved = Boolean(verification?.autoConfirmed && verification.verdict === 'verified');
+      const decidedAt = autoApproved ? Date.now() : undefined;
+      const expiresAt = autoApproved && decidedAt ? decidedAt + PAYMENT_VALIDITY_MS : undefined;
+
+      const newItem: StoredPaymentRequest = {
+        id: requestId,
+        userId,
+        userName,
+        userEmail,
+        amountInr: PAYMENT_AMOUNT_INR,
+        utr: utr || verifiedUtr || undefined,
+        proofType: parsedImg ? 'screenshot' : 'utr',
+        screenshotFile,
+        screenshotMime,
+        screenshotName,
+        status: autoApproved ? 'approved' : 'pending',
+        pollTokenHash: hashTokenPlain(pollToken),
+        actionTokenHash: hashTokenPlain(actionToken),
+        emailSent: false,
+        createdAt: Date.now(),
+        decidedAt,
+        expiresAt,
+        decidedBy: autoApproved ? 'auto-verify' : undefined,
+        verification,
+      };
+
+      const baseUrl = resolveAppBaseUrl(req);
+      const mailResult = await sendPaymentEmail(newItem, actionToken, baseUrl);
+      newItem.emailSent = mailResult.sent;
+      if (!mailResult.sent && mailResult.error) {
+        newItem.emailError = mailResult.error;
+      }
+
+      const finalItems = readPayments();
+      finalItems.push(newItem);
+      writePayments(finalItems);
+
+      res.status(201).json({
+        requestId: newItem.id,
+        pollToken,
+        status: newItem.status,
+        autoApproved,
+        utr: newItem.utr || '',
+        proofType: newItem.proofType,
+        hasScreenshot: Boolean(newItem.screenshotFile),
+        screenshotName: newItem.screenshotName || null,
+        amountInr: newItem.amountInr,
+        notifyEmail: ADMIN_NOTIFY_EMAIL,
+        approvedAt: newItem.decidedAt ?? null,
+        expiresAt: newItem.expiresAt ?? null,
+        daysRemaining: getDaysRemaining(newItem.expiresAt ?? null),
+        validityDays: PAYMENT_VALIDITY_DAYS,
+        emailSent: newItem.emailSent,
+        smtpConfigured: isSmtpConfigured(),
+        verification: newItem.verification ?? null,
+      });
+    }
+  );
+
   app.use(express.json({ limit: '64kb' }));
   app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
@@ -486,13 +1051,16 @@ async function startServer() {
         !latestPending &&
         items.some((p) => p.userEmail === email && p.status === 'rejected')
     );
-    const utr = latestApproved ? latestApproved.utr : null;
+    const utr = latestApproved?.utr || null;
+    const proofType = latestApproved?.proofType || (latestApproved?.screenshotFile ? 'screenshot' : latestApproved ? 'utr' : null);
     res.json({
       approved,
       expired,
       rejected,
       hasRecord,
       utr,
+      proofType,
+      hasScreenshot: Boolean(latestApproved?.screenshotFile),
       approvedAt,
       expiresAt,
       daysRemaining: approved ? getDaysRemaining(expiresAt, now) : 0,
@@ -502,97 +1070,29 @@ async function startServer() {
     });
   });
 
-  // Submit UTR number for ₹1 payment verification
-  app.post('/api/payments/submit', async (req, res) => {
-    const userId = String(req.body?.userId || '').trim().slice(0, 80);
-    const userName = String(req.body?.userName || '').trim().slice(0, 80);
-    const userEmail = String(req.body?.userEmail || '').trim().toLowerCase();
-    const utr = normalizeUtr(String(req.body?.utr || ''));
-
-    if (!userId || !userName || !isValidEmail(userEmail)) {
-      res.status(400).json({ error: 'Valid account details are required.' });
+  // Serve screenshot securely for the email confirmation landing page (requires valid actionToken)
+  app.get('/api/payments/screenshot', (req, res) => {
+    const token = String(req.query.token || '').trim();
+    if (!token) {
+      res.status(400).send('Missing token');
       return;
     }
-    if (!isValidUtr(utr)) {
-      res.status(400).json({ error: 'Please enter a valid 8–24 digit alphanumeric UTR / Reference number.' });
-      return;
-    }
-
+    const tokenHash = hashTokenPlain(token);
     const items = readPayments();
-    const now = Date.now();
-
-    // If user already has an active (non-expired 30-day) payment, let them right in
-    const existingApproved = items
-      .filter((p) => p.userEmail === userEmail && isPaymentActive(p, now))
-      .sort((a, b) => (getPaymentExpiry(b) || 0) - (getPaymentExpiry(a) || 0))[0];
-    if (existingApproved) {
-      const expiresAt = getPaymentExpiry(existingApproved);
-      res.json({
-        alreadyApproved: true,
-        status: 'approved',
-        requestId: existingApproved.id,
-        expiresAt,
-        daysRemaining: getDaysRemaining(expiresAt, now),
-        validityDays: PAYMENT_VALIDITY_DAYS,
-        emailSent: false,
-        smtpConfigured: isSmtpConfigured(),
-      });
+    const item = items.find((p) => safeEqualHex(tokenHash, p.actionTokenHash));
+    if (!item || !item.screenshotFile) {
+      res.status(404).send('Screenshot not found');
       return;
     }
-
-    // Prevent reusing the same UTR across pending or previously approved requests
-    const duplicate = items.find((p) => p.utr === utr && p.status !== 'rejected');
-    if (duplicate) {
-      res.status(409).json({
-        error:
-          duplicate.userEmail === userEmail
-            ? duplicate.status === 'approved'
-              ? 'This UTR was already used for a previous 30-day cycle. Please pay ₹1 again and enter the new UTR.'
-              : 'This UTR number is already submitted and waiting for confirmation.'
-            : 'This UTR number has already been used for another verification request.',
-      });
+    const fullPath = resolveScreenshotPath(item.screenshotFile);
+    if (!fullPath || !fs.existsSync(fullPath)) {
+      res.status(404).send('Screenshot file missing');
       return;
     }
-
-    const requestId = `PAY-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    const pollToken = crypto.randomBytes(24).toString('hex');
-    const actionToken = crypto.randomBytes(32).toString('hex');
-
-    const newItem: StoredPaymentRequest = {
-      id: requestId,
-      userId,
-      userName,
-      userEmail,
-      amountInr: PAYMENT_AMOUNT_INR,
-      utr,
-      status: 'pending',
-      pollTokenHash: hashTokenPlain(pollToken),
-      actionTokenHash: hashTokenPlain(actionToken),
-      emailSent: false,
-      createdAt: Date.now(),
-    };
-
-    const baseUrl = resolveAppBaseUrl(req);
-    const mailResult = await sendPaymentEmail(newItem, actionToken, baseUrl);
-    newItem.emailSent = mailResult.sent;
-    if (!mailResult.sent && mailResult.error) {
-      newItem.emailError = mailResult.error;
-    }
-
-    items.push(newItem);
-    writePayments(items);
-
-    res.status(201).json({
-      requestId: newItem.id,
-      pollToken,
-      status: newItem.status,
-      utr: newItem.utr,
-      amountInr: newItem.amountInr,
-      notifyEmail: ADMIN_NOTIFY_EMAIL,
-      validityDays: PAYMENT_VALIDITY_DAYS,
-      emailSent: newItem.emailSent,
-      smtpConfigured: isSmtpConfigured(),
-    });
+    res.setHeader('Content-Type', item.screenshotMime || 'image/png');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(fullPath);
   });
 
   // Poll status of a submitted payment request using its secret pollToken
@@ -616,7 +1116,9 @@ async function startServer() {
     res.json({
       requestId: item.id,
       status: item.status,
-      utr: item.utr,
+      utr: item.utr || null,
+      proofType: item.proofType || (item.screenshotFile ? 'screenshot' : 'utr'),
+      hasScreenshot: Boolean(item.screenshotFile),
       decidedAt: item.decidedAt ?? null,
       expiresAt,
       expired,
@@ -654,23 +1156,36 @@ async function startServer() {
       return;
     }
 
+    const screenshotPreviewHtml = item.screenshotFile
+      ? `<div style="margin-top:14px;padding:10px;background:#0f172a;border:1px solid #334155;border-radius:6px;text-align:center;">
+           <div style="margin-bottom:6px;color:#94a3b8;font-size:11px;font-weight:600;">Payment Screenshot</div>
+           <img src="/api/payments/screenshot?token=${encodeURIComponent(token)}" alt="Payment Screenshot" style="max-width:100%;max-height:380px;border-radius:4px;border:1px solid #475569;" />
+         </div>`
+      : '';
+
     const detailsHtml = `
       <table style="width:100%;border-collapse:collapse;font-size:13px;background:#0f172a;border:1px solid #334155;border-radius:6px;">
         <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">User</td><td style="padding:9px 12px;font-weight:600;border-bottom:1px solid #1e293b;">${escapeHtml(item.userName)}</td></tr>
         <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">Email</td><td style="padding:9px 12px;border-bottom:1px solid #1e293b;">${escapeHtml(item.userEmail)}</td></tr>
         <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">Amount</td><td style="padding:9px 12px;color:#4ade80;font-weight:700;border-bottom:1px solid #1e293b;">₹${item.amountInr}</td></tr>
-        <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">UTR No.</td><td style="padding:9px 12px;font-family:monospace;color:#fde047;font-weight:700;border-bottom:1px solid #1e293b;">${escapeHtml(item.utr)}</td></tr>
+        <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">Proof</td><td style="padding:9px 12px;color:#fde047;font-weight:700;border-bottom:1px solid #1e293b;">${item.utr ? escapeHtml(item.utr) : item.screenshotFile ? 'Screenshot Photo' : '—'}</td></tr>
         <tr><td style="padding:9px 12px;color:#94a3b8;">Request ID</td><td style="padding:9px 12px;font-family:monospace;font-size:12px;">${escapeHtml(item.id)}</td></tr>
-      </table>`;
+      </table>${renderVerificationSummaryHtml(item.verification)}${screenshotPreviewHtml}`;
 
     if (item.status === 'approved') {
       res.send(
         renderActionPage({
-          title: 'Payment Already Confirmed',
+          title: item.decidedBy === 'auto-verify' ? 'Payment Auto-Confirmed' : 'Payment Already Confirmed',
           subtitle: `${item.userEmail} already has active access to DraftLine CAD.`,
           badgeColor: '#16a34a',
-          badgeText: 'CONFIRMED',
+          badgeText: item.decidedBy === 'auto-verify' ? 'AUTO-CONFIRMED' : 'CONFIRMED',
           detailsHtml,
+          formHtml: `
+            <a href="/" style="display:block;margin-top:16px;padding:12px;text-align:center;border-radius:6px;background:#16a34a;color:#fff;text-decoration:none;font-size:14px;font-weight:700;">Open DraftLine CAD Website</a>
+            <form method="POST" action="/api/payments/decide" style="margin-top:10px;">
+              <input type="hidden" name="token" value="${escapeHtml(token)}" />
+              <button type="submit" name="decision" value="rejected" style="width:100%;padding:10px;border:1px solid #ef4444;border-radius:6px;background:transparent;color:#fca5a5;font-size:12.5px;font-weight:600;cursor:pointer;">Revoke / Reject if Payment Did Not Arrive</button>
+            </form>`,
         })
       );
       return;
@@ -688,7 +1203,7 @@ async function startServer() {
             <form method="POST" action="/api/payments/decide" style="margin-top:16px;">
               <input type="hidden" name="token" value="${escapeHtml(token)}" />
               <input type="hidden" name="decision" value="approved" />
-              <button type="submit" style="width:100%;padding:12px;border:none;border-radius:6px;background:#16a34a;color:#fff;font-size:14px;font-weight:700;cursor:pointer;">Confirm Payment &amp; Unlock Website</button>
+              <button type="submit" style="width:100%;padding:12px;border:none;border-radius:6px;background:#16a34a;color:#fff;font-size:14px;font-weight:700;cursor:pointer;">Confirm Payment &amp; Open Website</button>
             </form>`,
         })
       );
@@ -697,15 +1212,15 @@ async function startServer() {
 
     res.send(
       renderActionPage({
-        title: 'Confirm ₹1 Payment',
-        subtitle: 'Verify this UTR in your UPI / bank app before confirming access.',
+        title: `Confirm ₹${item.amountInr} Payment`,
+        subtitle: `Check the uploaded payment screenshot and verify ₹${item.amountInr} in your UPI / bank app before confirming.`,
         badgeColor: '#0284c7',
         badgeText: 'PENDING REVIEW',
         detailsHtml,
         formHtml: `
           <form method="POST" action="/api/payments/decide" style="margin-top:16px;display:flex;gap:10px;">
             <input type="hidden" name="token" value="${escapeHtml(token)}" />
-            <button type="submit" name="decision" value="approved" style="flex:1;padding:12px;border:none;border-radius:6px;background:#16a34a;color:#fff;font-size:14px;font-weight:700;cursor:pointer;">Confirm Payment</button>
+            <button type="submit" name="decision" value="approved" style="flex:1;padding:12px;border:none;border-radius:6px;background:#16a34a;color:#fff;font-size:14px;font-weight:700;cursor:pointer;">Confirm Payment &amp; Unlock</button>
             <button type="submit" name="decision" value="rejected" style="padding:12px 16px;border:1px solid #ef4444;border-radius:6px;background:transparent;color:#fca5a5;font-size:13px;font-weight:600;cursor:pointer;">Reject</button>
           </form>`,
       })
@@ -762,7 +1277,7 @@ async function startServer() {
       <table style="width:100%;border-collapse:collapse;font-size:13px;background:#0f172a;border:1px solid #334155;border-radius:6px;">
         <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">User</td><td style="padding:9px 12px;font-weight:600;border-bottom:1px solid #1e293b;">${escapeHtml(updated.userName)} (${escapeHtml(updated.userEmail)})</td></tr>
         <tr><td style="padding:9px 12px;color:#94a3b8;border-bottom:1px solid #1e293b;">Amount</td><td style="padding:9px 12px;color:#4ade80;font-weight:700;border-bottom:1px solid #1e293b;">₹${updated.amountInr}</td></tr>
-        <tr><td style="padding:9px 12px;color:#94a3b8;${expiresAt ? 'border-bottom:1px solid #1e293b;' : ''}">UTR No.</td><td style="padding:9px 12px;font-family:monospace;color:#fde047;font-weight:700;${expiresAt ? 'border-bottom:1px solid #1e293b;' : ''}">${escapeHtml(updated.utr)}</td></tr>
+        <tr><td style="padding:9px 12px;color:#94a3b8;${expiresAt ? 'border-bottom:1px solid #1e293b;' : ''}">Proof</td><td style="padding:9px 12px;color:#fde047;font-weight:700;${expiresAt ? 'border-bottom:1px solid #1e293b;' : ''}">${updated.screenshotFile ? 'Screenshot Photo' : escapeHtml(updated.utr || '—')}</td></tr>
         ${expiresAt ? `<tr><td style="padding:9px 12px;color:#94a3b8;">Valid For</td><td style="padding:9px 12px;color:#38bdf8;font-weight:600;">${PAYMENT_VALIDITY_DAYS} Days (until ${escapeHtml(validUntilStr)})</td></tr>` : ''}
       </table>`;
 
@@ -772,10 +1287,14 @@ async function startServer() {
         subtitle:
           decision === 'approved'
             ? `Done! ${updated.userEmail}'s DraftLine CAD access is active for ${PAYMENT_VALIDITY_DAYS} days (until ${validUntilStr}).`
-            : `${updated.userEmail} has been notified to re-check and submit a valid UTR number.`,
+            : `${updated.userEmail} has been asked to upload a valid payment screenshot again.`,
         badgeColor: decision === 'approved' ? '#16a34a' : '#dc2626',
         badgeText: decision === 'approved' ? `UNLOCKED · ${PAYMENT_VALIDITY_DAYS} DAYS` : 'REJECTED',
         detailsHtml,
+        formHtml:
+          decision === 'approved'
+            ? `<a href="/" style="display:block;margin-top:16px;padding:12px;text-align:center;border-radius:6px;background:#16a34a;color:#fff;text-decoration:none;font-size:14px;font-weight:700;">Open DraftLine CAD Website</a>`
+            : undefined,
       })
     );
   });
@@ -844,9 +1363,176 @@ async function startServer() {
       .map(sanitizePaymentForAdmin);
     res.json({
       payments: items,
+      amountInr: PAYMENT_AMOUNT_INR,
+      autoVerifyEnabled: Boolean(aiClient),
+      expectedPayeeUpi: EXPECTED_PAYEE_UPI || null,
       notifyEmail: ADMIN_NOTIFY_EMAIL,
       smtpConfigured: isSmtpConfigured(),
     });
+  });
+
+  // Verify a single payment screenshot from Owner Panel and auto-confirm if valid
+  app.post('/api/admin/payments/:id/verify', requireAdminAuth, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const items = readPayments();
+    const target = items.find((p) => p.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Payment request not found.' });
+      return;
+    }
+    if (!target.screenshotFile) {
+      res.status(400).json({ error: 'No screenshot photo is attached to this payment request.' });
+      return;
+    }
+    const fullPath = resolveScreenshotPath(target.screenshotFile);
+    if (!fullPath || !fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Screenshot file is missing on server.' });
+      return;
+    }
+    const buf = fs.readFileSync(fullPath);
+    const verification = await verifyPaymentScreenshot({
+      buf,
+      mime: target.screenshotMime || 'image/jpeg',
+      expectedAmountInr: target.amountInr || PAYMENT_AMOUNT_INR,
+      existingItems: items,
+      excludeId: target.id,
+    });
+
+    const latestItems = readPayments();
+    const idx = latestItems.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Payment request not found.' });
+      return;
+    }
+
+    const cur = latestItems[idx];
+    const verifiedUtr = verification.detectedUtr || '';
+    const dupCheck = Boolean(
+      verifiedUtr &&
+        latestItems.some(
+          (p) => p.id !== cur.id && p.status !== 'rejected' && p.utr && normalizeUtr(p.utr) === verifiedUtr
+        )
+    );
+    const finalVerification: PaymentVerificationResult = dupCheck
+      ? {
+          ...verification,
+          verdict: 'rejected',
+          autoConfirmed: false,
+          duplicateUtr: true,
+          reason: `UTR ${verifiedUtr} was already used in an earlier request.`,
+        }
+      : verification;
+
+    const shouldApprove = finalVerification.autoConfirmed && finalVerification.verdict === 'verified';
+    const now = Date.now();
+    latestItems[idx] = {
+      ...cur,
+      utr: cur.utr || verifiedUtr || undefined,
+      verification: finalVerification,
+      ...(shouldApprove
+        ? {
+            status: 'approved' as PaymentStatus,
+            decidedAt: now,
+            expiresAt: now + PAYMENT_VALIDITY_MS,
+            decidedBy: 'auto-verify',
+          }
+        : {}),
+    };
+    writePayments(latestItems);
+
+    res.json({
+      payment: sanitizePaymentForAdmin(latestItems[idx]),
+      autoConfirmed: shouldApprove,
+      verification: finalVerification,
+    });
+  });
+
+  // Verify all pending payment screenshots in Owner Panel and auto-confirm valid ones
+  app.post('/api/admin/payments/verify-all', requireAdminAuth, async (_req, res) => {
+    const initial = readPayments();
+    const pendingWithPhoto = initial.filter((p) => p.status === 'pending' && p.screenshotFile);
+    let checked = 0;
+    let autoConfirmed = 0;
+    let needsReview = 0;
+
+    for (const target of pendingWithPhoto) {
+      const fullPath = target.screenshotFile ? resolveScreenshotPath(target.screenshotFile) : null;
+      if (!fullPath || !fs.existsSync(fullPath)) continue;
+      checked++;
+      const buf = fs.readFileSync(fullPath);
+      const latestBefore = readPayments();
+      const verification = await verifyPaymentScreenshot({
+        buf,
+        mime: target.screenshotMime || 'image/jpeg',
+        expectedAmountInr: target.amountInr || PAYMENT_AMOUNT_INR,
+        existingItems: latestBefore,
+        excludeId: target.id,
+      });
+
+      const latest = readPayments();
+      const idx = latest.findIndex((p) => p.id === target.id);
+      if (idx === -1 || latest[idx].status !== 'pending') continue;
+      const cur = latest[idx];
+      const verifiedUtr = verification.detectedUtr || '';
+      const dupCheck = Boolean(
+        verifiedUtr &&
+          latest.some(
+            (p) => p.id !== cur.id && p.status !== 'rejected' && p.utr && normalizeUtr(p.utr) === verifiedUtr
+          )
+      );
+      const finalVerification: PaymentVerificationResult = dupCheck
+        ? {
+            ...verification,
+            verdict: 'rejected',
+            autoConfirmed: false,
+            duplicateUtr: true,
+            reason: `UTR ${verifiedUtr} was already used in an earlier request.`,
+          }
+        : verification;
+
+      const shouldApprove = finalVerification.autoConfirmed && finalVerification.verdict === 'verified';
+      const now = Date.now();
+      latest[idx] = {
+        ...cur,
+        utr: cur.utr || verifiedUtr || undefined,
+        verification: finalVerification,
+        ...(shouldApprove
+          ? {
+              status: 'approved' as PaymentStatus,
+              decidedAt: now,
+              expiresAt: now + PAYMENT_VALIDITY_MS,
+              decidedBy: 'auto-verify',
+            }
+          : {}),
+      };
+      writePayments(latest);
+      if (shouldApprove) autoConfirmed++;
+      else needsReview++;
+    }
+
+    const updatedList = readPayments()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(sanitizePaymentForAdmin);
+    res.json({ checked, autoConfirmed, needsReview, payments: updatedList });
+  });
+
+  app.get('/api/admin/payments/:id/screenshot', requireAdminAuth, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const items = readPayments();
+    const item = items.find((p) => p.id === id);
+    if (!item || !item.screenshotFile) {
+      res.status(404).send('Screenshot not found');
+      return;
+    }
+    const fullPath = resolveScreenshotPath(item.screenshotFile);
+    if (!fullPath || !fs.existsSync(fullPath)) {
+      res.status(404).send('Screenshot file missing');
+      return;
+    }
+    res.setHeader('Content-Type', item.screenshotMime || 'image/png');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(fullPath);
   });
 
   app.post('/api/admin/payments/:id/decide', requireAdminAuth, (req, res) => {

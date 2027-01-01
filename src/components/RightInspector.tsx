@@ -432,9 +432,11 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                     </select>
                   </label>
 
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] text-[#8E99A8] font-medium">Color</span>
+                      <span className="text-[10px] text-[#8E99A8] font-medium">
+                        Color ({CAD_COLORS.length})
+                      </span>
                       <button
                         type="button"
                         onClick={() => onUpdateEntities(selectedIds, (ent) => ({ ...ent, color: undefined }))}
@@ -443,19 +445,21 @@ export const RightInspector: React.FC<RightInspectorProps> = React.memo(({
                         ByLayer
                       </button>
                     </div>
-                    <div className="grid grid-cols-8 gap-1">
+                    <div className="grid grid-cols-8 gap-1.5">
                       {CAD_COLORS.map((c) => {
                         const isActive = single?.color?.toUpperCase() === c.hex.toUpperCase();
                         return (
                           <button
                             key={c.hex}
                             type="button"
-                            title={c.name}
+                            title={`${c.name} (${c.hex})`}
                             onClick={() => onUpdateEntities(selectedIds, (ent) => ({ ...ent, color: c.hex }))}
-                            className={`h-5 rounded-sm border cursor-pointer ${
-                              isActive ? 'border-[#0EA5E9] ring-1 ring-[#0EA5E9]' : 'border-white/15 hover:border-white/60'
+                            className={`w-full h-[18px] rounded-[2px] border cursor-pointer transition-transform ${
+                              isActive
+                                ? 'border-white ring-2 ring-[#38BDF8] scale-105 z-10'
+                                : 'border-white/20 hover:border-white hover:scale-105'
                             }`}
-                            style={{ backgroundColor: c.hex }}
+                            style={{ backgroundColor: c.hex, minWidth: '4mm' }}
                           />
                         );
                       })}

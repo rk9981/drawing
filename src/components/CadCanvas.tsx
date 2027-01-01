@@ -2997,10 +2997,10 @@ export const CadCanvas = memo(
             onPointerDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
             style={{
-              left: Math.min(Math.max(6, contextMenu.screen.x), Math.max(6, sizeRef.current.w - 236)),
-              top: Math.min(Math.max(6, contextMenu.screen.y), Math.max(6, sizeRef.current.h - 360)),
+              left: Math.min(Math.max(6, contextMenu.screen.x), Math.max(6, sizeRef.current.w - 258)),
+              top: Math.min(Math.max(6, contextMenu.screen.y), Math.max(6, sizeRef.current.h - 420)),
             }}
-            className="absolute z-40 w-[228px] bg-[#2D3540] border border-[#5A677A] shadow-2xl py-1 text-[11.5px] text-[#E6EAF0] select-none rounded-[2px]"
+            className="absolute z-40 w-[250px] bg-[#2D3540] border border-[#5A677A] shadow-2xl py-1 text-[11.5px] text-[#E6EAF0] select-none rounded-[2px]"
           >
             <button
               type="button"
@@ -3051,9 +3051,9 @@ export const CadCanvas = memo(
                   </span>
                   <span className="font-mono text-[10px] opacity-80">Del</span>
                 </button>
-                <div className="px-2.5 py-1.5 border-y border-[#3F4A5B]">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] text-[#94A3B8]">Color (20)</span>
+                <div className="px-2.5 py-2 border-y border-[#3F4A5B]">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[10px] text-[#94A3B8]">Color ({CAD_COLORS.length})</span>
                     <input
                       type="color"
                       defaultValue="#38BDF8"
@@ -3066,10 +3066,10 @@ export const CadCanvas = memo(
                         onCommitEntities(nextEntities, `Color set to ${hex.toUpperCase()}`);
                       }}
                       title="Custom color"
-                      className="w-4 h-4 p-0 border border-[#64748B] rounded-[2px] bg-transparent cursor-pointer"
+                      className="w-6 h-4 p-0 border border-[#64748B] rounded-[2px] bg-transparent cursor-pointer"
                     />
                   </div>
-                  <div className="grid grid-cols-10 gap-1">
+                  <div className="grid grid-cols-8 gap-1.5">
                     {CAD_COLORS.map((c) => (
                       <button
                         key={c.hex}
@@ -3082,9 +3082,9 @@ export const CadCanvas = memo(
                           onCommitEntities(nextEntities, `Color set to ${c.name} (${c.hex})`);
                           setContextMenu(null);
                         }}
-                        style={{ backgroundColor: c.hex }}
+                        style={{ backgroundColor: c.hex, minWidth: '4mm' }}
                         title={`${c.name} (${c.hex})`}
-                        className="w-[17px] h-[17px] rounded-[2px] border border-[#64748B] hover:border-white hover:scale-110 cursor-pointer"
+                        className="w-full h-[16px] rounded-[2px] border border-[#64748B] hover:border-white hover:scale-105 cursor-pointer transition-transform"
                       />
                     ))}
                   </div>
@@ -3353,19 +3353,19 @@ export const CadCanvas = memo(
                 ))}
               </div>
             )}
-            <div className="flex items-center gap-1" title="Text color (20 colors)">
-              <div className="grid grid-cols-10 gap-0.5">
+            <div className="flex items-center gap-1.5" title={`Text color (${CAD_COLORS.length} colors)`}>
+              <div className="grid grid-cols-10 gap-1">
                 {CAD_COLORS.map((c) => (
                   <button
                     key={c.hex}
                     type="button"
                     onClick={() => setTextOverlay({ ...textOverlay, color: c.hex })}
-                    style={{ backgroundColor: c.hex }}
+                    style={{ backgroundColor: c.hex, minWidth: '4mm' }}
                     title={`${c.name} (${c.hex})`}
-                    className={`w-3.5 h-3.5 rounded-[2px] border cursor-pointer ${
+                    className={`w-[20px] h-[14px] rounded-[2px] border cursor-pointer transition-transform ${
                       textOverlay.color?.toLowerCase() === c.hex.toLowerCase()
-                        ? 'border-white ring-1 ring-[#38BDF8]'
-                        : 'border-[#475569] hover:border-white'
+                        ? 'border-white ring-2 ring-[#38BDF8] scale-105 z-10'
+                        : 'border-[#475569] hover:border-white hover:scale-105'
                     }`}
                   />
                 ))}
@@ -3375,7 +3375,7 @@ export const CadCanvas = memo(
                 value={textOverlay.color ?? '#FFFFFF'}
                 onChange={(e) => setTextOverlay({ ...textOverlay, color: e.target.value })}
                 title="Custom text color"
-                className="w-5 h-7 p-0 border border-[#475569] rounded-[2px] bg-transparent cursor-pointer shrink-0"
+                className="w-6 h-[68px] p-0 border border-[#475569] rounded-[2px] bg-transparent cursor-pointer shrink-0"
               />
             </div>
             <button

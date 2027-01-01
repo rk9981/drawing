@@ -238,10 +238,12 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const [lineMenuOpen, setLineMenuOpen] = useState(false);
   const [layerMenuOpen, setLayerMenuOpen] = useState(false);
   const [hatchMenuOpen, setHatchMenuOpen] = useState(false);
+  const [colorMenuOpen, setColorMenuOpen] = useState(false);
   const [circleMenuPos, setCircleMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [lineMenuPos, setLineMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [layerMenuPos, setLayerMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [hatchMenuPos, setHatchMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [colorMenuPos, setColorMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(docName);
 
@@ -253,6 +255,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   const lineMenuRef = useRef<HTMLDivElement>(null);
   const layerMenuRef = useRef<HTMLDivElement>(null);
   const hatchMenuRef = useRef<HTMLDivElement>(null);
+  const colorMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDraftName(docName);
@@ -269,6 +272,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
       if (lineMenuRef.current && !lineMenuRef.current.contains(target)) setLineMenuOpen(false);
       if (layerMenuRef.current && !layerMenuRef.current.contains(target)) setLayerMenuOpen(false);
       if (hatchMenuRef.current && !hatchMenuRef.current.contains(target)) setHatchMenuOpen(false);
+      if (colorMenuRef.current && !colorMenuRef.current.contains(target)) setColorMenuOpen(false);
     };
     window.addEventListener('mousedown', handleOutside);
     return () => window.removeEventListener('mousedown', handleOutside);
@@ -723,11 +727,18 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                             </div>
                           </div>
                           <div className="flex flex-col gap-1.5 text-[11px]">
-                            {paymentUtr && (
+                            {paymentUtr ? (
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[#94A3B8]">Verified UTR</span>
                                 <span className="font-mono font-semibold text-[#FDE047] select-text">
                                   {paymentUtr}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#94A3B8]">Verified Proof</span>
+                                <span className="font-semibold text-[#FDE047]">
+                                  Screenshot Photo
                                 </span>
                               </div>
                             )}
@@ -751,16 +762,16 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                             </div>
                           </div>
                           <p className="mt-2.5 pt-2 border-t border-[#334155] text-[10px] text-[#94A3B8] leading-snug">
-                            30 din poore hote hi ₹1 QR code apne aap phir se show hoga.
+                            30 din poore hote hi ₹100 QR code apne aap phir se show hoga.
                           </p>
                         </>
                       ) : isExpired && expiryDateStr ? (
                         <div className="text-[11px] text-[#FECACA] leading-snug">
-                          Aapki 30 din ki validity <strong>{expiryDateStr}</strong> ko poori ho chuki hai. Dobara ₹1 pay karke renew karein.
+                          Aapki 30 din ki validity <strong>{expiryDateStr}</strong> ko poori ho chuki hai. Dobara ₹100 pay karke renew karein.
                         </div>
                       ) : currentUser ? (
                         <div className="text-[11px] text-[#94A3B8] leading-snug">
-                          ₹1 payment confirm hote hi payment date ke <strong>30 din baad ki validity date</strong> yahan show hogi.
+                          ₹100 payment confirm hote hi payment date ke <strong>30 din baad ki validity date</strong> yahan show hogi.
                         </div>
                       ) : (
                         <div className="text-[11px] text-[#94A3B8] leading-snug">
@@ -1860,30 +1871,87 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
 
             {/* PROPERTIES PANEL */}
             <Panel title="Properties">
-              <div className="flex flex-col justify-center gap-1 min-w-[132px]">
+              <div className="flex flex-col justify-center gap-1 min-w-[148px]">
                 <div className="flex items-center gap-1">
+                  <div className="relative flex-1 min-w-0" ref={colorMenuRef}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setColorMenuPos({
+                          left: Math.min(Math.max(8, r.left), window.innerWidth - 276),
+                          top: r.bottom + 3,
+                        });
+                        setColorMenuOpen((v) => !v);
+                      }}
+                      title={hasSelection ? 'Change color of selected line/object' : 'Pick drawing color for new lines'}
+                      className="w-full h-[21px] px-1.5 bg-[#252B34] hover:bg-[#2F3744] border border-[#525E71] hover:border-[#38BDF8] rounded-[2px] flex items-center justify-between gap-1.5 text-[10px] text-[#E2E8F0] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="shrink-0 rounded-[1px] border border-white/40"
+                          style={{ backgroundColor: activeColor, width: '5mm', height: '12px' }}
+                        />
+                        <span className="truncate">
+                          {CAD_COLORS.find((c) => c.hex.toLowerCase() === activeColor.toLowerCase())?.name ??
+                            activeColor.toUpperCase()}
+                        </span>
+                      </span>
+                      <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
+                    </button>
+                    {colorMenuOpen && colorMenuPos && (
+                      <div
+                        style={{ left: colorMenuPos.left, top: colorMenuPos.top }}
+                        className="fixed w-[264px] bg-[#282F3A] border border-[#525E71] shadow-2xl rounded-[3px] p-2.5 z-[120]"
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[10.5px] font-medium text-[#E2E8F0]">
+                            {hasSelection ? `Selected Color (${CAD_COLORS.length})` : `Line Color (${CAD_COLORS.length})`}
+                          </span>
+                          <span className="text-[10px] font-mono text-[#94A3B8]">{activeColor.toUpperCase()}</span>
+                        </div>
+                        <div className="grid grid-cols-8 gap-1.5">
+                          {CAD_COLORS.map((c) => {
+                            const isActive = activeColor.toLowerCase() === c.hex.toLowerCase();
+                            return (
+                              <button
+                                key={c.hex}
+                                type="button"
+                                onClick={() => {
+                                  onApplyColor(c.hex);
+                                  setColorMenuOpen(false);
+                                }}
+                                title={`${c.name} (${c.hex})`}
+                                style={{ backgroundColor: c.hex, minWidth: '4mm' }}
+                                className={`w-full h-[17px] rounded-[2px] border cursor-pointer transition-transform ${
+                                  isActive
+                                    ? 'border-white ring-2 ring-[#38BDF8] scale-105 z-10'
+                                    : 'border-[#525E71] hover:border-white hover:scale-105'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <div className="mt-2 pt-2 border-t border-[#3F4A5B] flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-[#94A3B8]">Custom color</span>
+                          <input
+                            type="color"
+                            value={activeColor}
+                            onChange={(e) => onApplyColor(e.target.value)}
+                            title="Pick any custom color"
+                            className="w-12 h-[20px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <input
                     type="color"
                     value={activeColor}
                     onChange={(e) => onApplyColor(e.target.value)}
-                    title={hasSelection ? 'Change color of selected line/object' : 'Pick drawing color for new lines'}
-                    className="w-5 h-[19px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer shrink-0"
+                    title="Pick any custom color"
+                    className="w-[21px] h-[21px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer shrink-0"
                   />
-                  <select
-                    value={activeColor}
-                    onChange={(e) => onApplyColor(e.target.value)}
-                    title={hasSelection ? 'Selected Object Color' : 'Active Layer Color (New Lines)'}
-                    className="flex-1 h-[19px] px-1 bg-[#252B34] border border-[#525E71] rounded-[2px] text-[10px] text-[#E2E8F0] cursor-pointer"
-                  >
-                    {!CAD_COLORS.some((c) => c.hex.toLowerCase() === activeColor.toLowerCase()) && (
-                      <option value={activeColor}>Custom {activeColor.toUpperCase()}</option>
-                    )}
-                    {CAD_COLORS.map((c) => (
-                      <option key={c.hex} value={c.hex}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
                 </div>
                 <select
                   value={activeLayer?.lineWeight ?? 0.25}
@@ -2270,21 +2338,21 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
             <Panel title="Color & Text">
               <div className="flex flex-col justify-center gap-1 px-1 text-[10px] text-[#CBD5E1]">
                 <span className="leading-none">
-                  {hasSelection ? 'Selected Color (20)' : 'Line Color (20)'}
+                  {hasSelection ? `Selected Color (${CAD_COLORS.length})` : `Line Color (${CAD_COLORS.length})`}
                 </span>
-                <div className="flex items-center gap-1">
-                  <div className="grid grid-cols-10 gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <div className="grid grid-rows-2 grid-flow-col gap-[3px]">
                     {CAD_COLORS.map((c) => (
                       <button
                         key={c.hex}
                         type="button"
                         onClick={() => onApplyColor(c.hex)}
                         title={`${c.name} (${c.hex})`}
-                        style={{ backgroundColor: c.hex }}
-                        className={`w-[15px] h-[15px] rounded-[2px] border cursor-pointer ${
+                        style={{ backgroundColor: c.hex, width: '4mm', minWidth: '16px' }}
+                        className={`h-[22px] rounded-[2px] border cursor-pointer transition-transform ${
                           activeColor.toLowerCase() === c.hex.toLowerCase()
-                            ? 'border-white ring-1 ring-[#38BDF8] scale-110'
-                            : 'border-[#525E71] hover:border-white'
+                            ? 'border-white ring-2 ring-[#38BDF8] scale-105 z-10'
+                            : 'border-[#525E71] hover:border-white hover:scale-105'
                         }`}
                       />
                     ))}
@@ -2294,7 +2362,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     value={activeColor}
                     onChange={(e) => onApplyColor(e.target.value)}
                     title="Pick any custom color"
-                    className="w-[18px] h-[32px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer shrink-0"
+                    className="w-[22px] h-[47px] p-0 border border-[#525E71] rounded-[2px] bg-transparent cursor-pointer shrink-0"
                   />
                 </div>
               </div>
