@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Lock, Mail, User, UserPlus, X } from 'lucide-react';
 import {
+  OWNER_FREE_EMAIL,
   loginLocalAccount,
   registerLocalAccount,
   type LocalUser,
@@ -9,6 +10,11 @@ import {
 import type { LegalTab } from './LegalModal';
 
 export type AuthTab = 'login' | 'register';
+
+export interface OwnerAuthMeta {
+  ownerToken: string;
+  lifetimeFree: boolean;
+}
 
 interface AuthModalProps {
   open: boolean;
@@ -19,7 +25,7 @@ interface AuthModalProps {
   onOpenLegal?: (tab: LegalTab) => void;
   onOpenAdmin?: () => void;
   onClose: () => void;
-  onAuthSuccess: (user: LocalUser, isNewAccount: boolean) => void;
+  onAuthSuccess: (user: LocalUser, isNewAccount: boolean, ownerMeta?: OwnerAuthMeta) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -39,12 +45,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [ownerSetupMode, setOwnerSetupMode] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
+      setOwnerSetupMode(false);
       setError('');
       setPassword('');
       setConfirmPassword('');
@@ -68,6 +76,65 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError('');
     setBusy(true);
     try {
+      const normalizedEmail = email.trim().toLowerCase();
+      if (tab === 'login' && normalizedEmail === OWNER_FREE_EMAIL) {
+        if (ownerSetupMode) {
+          if (password.length < 6) {
+            setError('Choose a password of at least 6 characters.');
+            return;
+          }
+          if (password !== confirmPassword) {
+            setError('Passwords do not match.');
+            return;
+          }
+          const res = await fetch('/api/auth/owner-setup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: normalizedEmail,
+              password,
+              confirmPassword,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.ownerToken) {
+            setError(data?.error || 'Could not configure owner login.');
+            if (res.status === 409) setOwnerSetupMode(false);
+            return;
+          }
+          setOwnerSetupMode(false);
+          onAuthSuccess(data.user as LocalUser, false, {
+            ownerToken: String(data.ownerToken),
+            lifetimeFree: true,
+          });
+          onClose();
+          return;
+        }
+
+        const res = await fetch('/api/auth/owner-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: normalizedEmail, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 && data?.needsSetup) {
+          setOwnerSetupMode(true);
+          setConfirmPassword('');
+          setError(data.error || 'Confirm your password once to activate free owner login.');
+          return;
+        }
+        if (!res.ok || !data?.ownerToken) {
+          setError(data?.error || 'Invalid email or password.');
+          return;
+        }
+        onAuthSuccess(data.user as LocalUser, false, {
+          ownerToken: String(data.ownerToken),
+          lifetimeFree: true,
+        });
+        onClose();
+        return;
+      }
+
       if (tab === 'login') {
         const res = await loginLocalAccount({ email, password });
         if (!res.ok) {
@@ -90,6 +157,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onAuthSuccess(res.user, true);
         onClose();
       }
+    } catch {
+      setError('Network error while signing in. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -250,9 +319,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           </label>
 
-          {tab === 'register' && (
+          {(tab === 'register' || (tab === 'login' && ownerSetupMode)) && (
             <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
-              <span>Confirm Password</span>
+              <span>{ownerSetupMode ? 'Confirm Owner Password (First-time setup)' : 'Confirm Password'}</span>
               <div className="flex items-center gap-2 bg-[#161B22] border border-[#3B4656] focus-within:border-[#0EA5E9] rounded-[2px] px-2.5 py-2">
                 <Lock className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <input
@@ -282,7 +351,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {busy
               ? 'Please wait...'
               : tab === 'login'
-                ? 'Login'
+                ? ownerSetupMode
+                  ? 'Save Owner Password & Open Website'
+                  : 'Login'
                 : 'Create Account'}
           </button>
 

@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 
-type AdminMode = 'loading' | 'unclaimed' | 'claimed' | 'env';
+type AdminMode = 'loading' | 'unclaimed' | 'claimed' | 'env' | 'locked';
 
 export interface AdminPaymentItem {
   id: string;
@@ -51,12 +51,18 @@ interface AdminPaymentsModalProps {
   open: boolean;
   onClose: () => void;
   onDecisionMade?: (item: AdminPaymentItem) => void;
+  onAdminStateChange?: (state: {
+    mode: AdminMode;
+    canOpenPanel: boolean;
+    isOwnerDevice: boolean;
+  }) => void;
 }
 
 export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
   open,
   onClose,
   onDecisionMade,
+  onAdminStateChange,
 }) => {
   const [mode, setMode] = useState<AdminMode>('loading');
   const [notifyEmail, setNotifyEmail] = useState('rkpc2040@gmail.com');
@@ -87,28 +93,42 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     setMode('loading');
     setAuthError('');
     try {
-      const res = await fetch('/api/admin/state');
+      const res = await fetch('/api/admin/state', { credentials: 'same-origin' });
       if (!res.ok) throw new Error('Could not check admin status.');
       const data = await res.json();
-      setMode(data.mode || 'claimed');
-      if (data.notifyEmail) setNotifyEmail(String(data.notifyEmail));
-      setSmtpConfigured(Boolean(data.smtpConfigured));
+      const canOpen = Boolean(data.canOpenPanel);
+      const isOwner = Boolean(data.isOwnerDevice);
+      const nextMode: AdminMode = canOpen ? data.mode || 'claimed' : 'locked';
+      setMode(nextMode);
+      if (canOpen) {
+        if (data.notifyEmail) setNotifyEmail(String(data.notifyEmail));
+        setSmtpConfigured(Boolean(data.smtpConfigured));
+      } else {
+        setToken(null);
+      }
+      onAdminStateChange?.({ mode: nextMode, canOpenPanel: canOpen, isOwnerDevice: isOwner });
     } catch {
-      setMode('claimed');
+      setMode('locked');
       setAuthError('Unable to reach payment server.');
     }
-  }, []);
+  }, [onAdminStateChange]);
 
   const loadPayments = useCallback(async (activeToken: string) => {
     setLoadingList(true);
     setListError('');
     try {
       const res = await fetch('/api/admin/payments', {
+        credentials: 'same-origin',
         headers: { Authorization: `Bearer ${activeToken}` },
       });
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 403) {
         setToken(null);
-        setAuthError('Session expired. Please sign in again.');
+        if (res.status === 403) {
+          setMode('locked');
+          onAdminStateChange?.({ mode: 'locked', canOpenPanel: false, isOwnerDevice: false });
+        } else {
+          setAuthError('Session expired. Please sign in again.');
+        }
         return;
       }
       const data = await res.json().catch(() => ({}));
@@ -126,7 +146,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     } finally {
       setLoadingList(false);
     }
-  }, []);
+  }, [onAdminStateChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -136,14 +156,16 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     }
   }, [open, loadState, loadPayments, token]);
 
+  const isDismissBlocked = mode === 'unclaimed' || mode === 'loading';
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || isDismissBlocked) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, isDismissBlocked, onClose]);
 
   if (!open) return null;
 
@@ -162,6 +184,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     try {
       const res = await fetch('/api/admin/claim', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: passcode.trim() }),
       });
@@ -175,6 +198,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
       setConfirmPasscode('');
       setMode('claimed');
       setToken(String(data.token));
+      onAdminStateChange?.({ mode: 'claimed', canOpenPanel: true, isOwnerDevice: true });
     } catch {
       setAuthError('Network error while setting passcode.');
     } finally {
@@ -189,11 +213,16 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: passcode.trim() }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 403) {
+          setMode('locked');
+          onAdminStateChange?.({ mode: 'locked', canOpenPanel: false, isOwnerDevice: false });
+        }
         setAuthError(data?.error || 'Incorrect passcode.');
         return;
       }
@@ -213,6 +242,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     if (activeToken) {
       fetch('/api/admin/logout', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { Authorization: `Bearer ${activeToken}` },
       }).catch(() => {
         // ignore
@@ -227,6 +257,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     try {
       const res = await fetch(`/api/admin/payments/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -261,6 +292,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     try {
       const res = await fetch(`/api/admin/payments/${encodeURIComponent(id)}/verify`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
@@ -296,6 +328,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     try {
       const res = await fetch('/api/admin/payments/verify-all', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
@@ -339,6 +372,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     setListError('');
     try {
       const res = await fetch(`/api/admin/payments/${encodeURIComponent(item.id)}/screenshot`, {
+        credentials: 'same-origin',
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
@@ -381,7 +415,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
     <div
       className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/70 backdrop-blur-[2px] select-none"
       onPointerDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!isDismissBlocked && e.target === e.currentTarget) onClose();
       }}
     >
       <div className="w-full max-w-[680px] max-h-[86vh] flex flex-col bg-[#222831] border border-[#475569] rounded-[4px] shadow-2xl overflow-hidden text-[#E6EAF0]">
@@ -393,10 +427,12 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
             </div>
             <div>
               <h2 className="text-[13.5px] font-semibold text-white leading-tight">
-                Owner Payment Verification Panel
+                {mode === 'locked' ? 'Owner Access Locked' : 'Owner Payment Verification Panel'}
               </h2>
               <p className="text-[10.5px] text-[#94A3B8]">
-                Notification email: {notifyEmail}
+                {mode === 'locked'
+                  ? 'Restricted to the sole registered owner device'
+                  : `Notification email: ${notifyEmail}`}
               </p>
             </div>
           </div>
@@ -411,14 +447,16 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                 <span>Sign Out</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {!isDismissBlocked && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                className="p-1 rounded-[2px] text-[#94A3B8] hover:text-white hover:bg-[#334155] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -430,10 +468,34 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Checking owner access...</span>
               </div>
+            ) : mode === 'locked' ? (
+              <div className="py-4 flex flex-col items-center text-center gap-3">
+                <div className="w-12 h-12 rounded-full bg-[#7F1D1D]/45 border border-[#EF4444]/60 flex items-center justify-center text-[#FCA5A5]">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-[14px] font-semibold text-white">Owner Panel Locked</h3>
+                  <p className="text-[11.5px] text-[#94A3B8] leading-relaxed">
+                    Yeh admin panel sirf ek hi owner ke registered device/browser par khul sakta hai. Doosre computer, mobile ya email se isme Confirm access band hai.
+                  </p>
+                </div>
+                {authError && (
+                  <div className="w-full px-2.5 py-2 rounded-[2px] bg-[#7F1D1D]/60 border border-[#EF4444]/60 text-[11px] text-[#FECACA]">
+                    {authError}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 rounded-[2px] bg-[#2B333E] hover:bg-[#3B4656] border border-[#475569] text-[12px] font-medium text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             ) : mode === 'unclaimed' ? (
               <form onSubmit={handleClaim} className="flex flex-col gap-3">
                 <div className="p-3 rounded-[2px] bg-[#16304A]/60 border border-[#0EA5E9]/40 text-[11px] text-[#BAE6FD] leading-snug">
-                  <strong>First-time Owner Setup:</strong> Create your private Admin Passcode to verify ₹{amountInr} UPI payments here. Once set, this setup locks automatically.
+                  <strong>First-time Owner Setup (Sirf Ek Baar):</strong> Apna private Admin Passcode save karein. Save hote hi yeh Admin Panel permanently <strong>sirf isi device/browser</strong> ke liye lock ho jayega — kisi aur computer, mobile ya email par nahi khulega.
                 </div>
                 <label className="flex flex-col gap-1 text-[11px] text-[#CBD5E1]">
                   <span>New Admin Passcode (min 6 characters)</span>
@@ -475,7 +537,7 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                   disabled={authBusy}
                   className="py-2 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-60 text-white text-[12px] font-semibold cursor-pointer"
                 >
-                  {authBusy ? 'Saving...' : 'Save Passcode & Open Panel'}
+                  {authBusy ? 'Locking to this device...' : 'Save Passcode & Lock as Owner'}
                 </button>
               </form>
             ) : (

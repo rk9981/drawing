@@ -14,6 +14,7 @@ const ADMIN_NOTIFY_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawNotifyEmail)
   ? rawNotifyEmail
   : 'rkpc2040@gmail.com';
 const EXPECTED_PAYEE_UPI = (process.env.PAYMENT_UPI_ID || '').trim().toLowerCase();
+const OWNER_FREE_EMAIL = 'rkpc2040@gmail.com';
 const PAYMENT_AMOUNT_INR = 100;
 const PAYMENT_VALIDITY_DAYS = 30;
 const PAYMENT_VALIDITY_MS = PAYMENT_VALIDITY_DAYS * 24 * 60 * 60 * 1000;
@@ -30,6 +31,7 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SCREENSHOTS_DIR = path.resolve(DATA_DIR, 'screenshots');
 const PAYMENTS_FILE = path.resolve(DATA_DIR, 'payments.json');
 const ADMIN_FILE = path.resolve(DATA_DIR, 'admin.json');
+const OWNER_FILE = path.resolve(DATA_DIR, 'owner.json');
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024; // 4 MB decoded
 
 type PaymentStatus = 'pending' | 'approved' | 'rejected';
@@ -97,6 +99,7 @@ interface StoredAdminConfig {
   passcodeHash: string;
   salt: string;
   claimedAt: number;
+  deviceKeyHash?: string;
 }
 
 interface AdminSession {
@@ -104,7 +107,107 @@ interface AdminSession {
   expiresAt: number;
 }
 
+const OWNER_DEVICE_COOKIE = 'draftline_owner_device';
+const OWNER_DEVICE_COOKIE_MAX_AGE = 365 * 24 * 60 * 60; // 1 year
+const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_LOGIN_MAX_FAILURES = 6;
+
 const adminSessions = new Map<string, AdminSession>();
+const adminLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+const ownerSessions = new Map<string, AdminSession>();
+const ownerLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function readOwnerConfig(): StoredAdminConfig | null {
+  ensureDataDir();
+  assertInsideDataDir(OWNER_FILE);
+  if (!fs.existsSync(OWNER_FILE)) return null;
+  try {
+    const raw = fs.readFileSync(OWNER_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as StoredAdminConfig;
+    if (parsed && typeof parsed.passcodeHash === 'string' && typeof parsed.salt === 'string') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeOwnerConfig(cfg: StoredAdminConfig): void {
+  ensureDataDir();
+  assertInsideDataDir(OWNER_FILE);
+  const tmp = path.resolve(DATA_DIR, 'owner.json.tmp');
+  assertInsideDataDir(tmp);
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), 'utf8');
+  fs.renameSync(tmp, OWNER_FILE);
+}
+
+function getValidEnvOwnerPassword(): string | null {
+  const envPass = process.env.OWNER_FREE_PASSWORD?.trim();
+  if (envPass && envPass.length >= 6) return envPass;
+  return null;
+}
+
+function getOwnerAuthMode(): 'env' | 'claimed' | 'unclaimed' {
+  if (getValidEnvOwnerPassword()) return 'env';
+  return readOwnerConfig() ? 'claimed' : 'unclaimed';
+}
+
+function verifyOwnerPassword(candidate: string): boolean {
+  const envPass = getValidEnvOwnerPassword();
+  if (envPass) {
+    const a = crypto.createHash('sha256').update(candidate).digest();
+    const b = crypto.createHash('sha256').update(envPass).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+  const cfg = readOwnerConfig();
+  if (!cfg) return false;
+  const { hash } = hashPasscode(candidate, cfg.salt);
+  return safeEqualHex(hash, cfg.passcodeHash);
+}
+
+function createOwnerSessionToken(): string {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  ownerSessions.set(hashToken(rawToken), {
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+  });
+  return rawToken;
+}
+
+function isValidOwnerBearer(req: Request): boolean {
+  const header = req.headers.authorization || '';
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match) return false;
+  const hashed = hashToken(match[1].trim());
+  const session = ownerSessions.get(hashed);
+  if (!session || session.expiresAt < Date.now()) {
+    ownerSessions.delete(hashed);
+    return false;
+  }
+  return true;
+}
+
+function checkOwnerRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = ownerLoginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) return true;
+  return entry.count < 8;
+}
+
+function recordOwnerLoginFailure(ip: string): void {
+  const now = Date.now();
+  const entry = ownerLoginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    ownerLoginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+  } else {
+    entry.count++;
+  }
+}
+
+function clearOwnerLoginFailures(ip: string): void {
+  ownerLoginAttempts.delete(ip);
+}
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -268,6 +371,85 @@ function verifyPasscode(passcode: string): boolean {
 function getAdminAuthMode(): 'env' | 'claimed' | 'unclaimed' {
   if (getValidEnvPasscode()) return 'env';
   return readAdminConfig() ? 'claimed' : 'unclaimed';
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function setOwnerDeviceCookie(res: Response, rawKey: string): void {
+  const cookie = [
+    `${OWNER_DEVICE_COOKIE}=${encodeURIComponent(rawKey)}`,
+    'Path=/api',
+    `Max-Age=${OWNER_DEVICE_COOKIE_MAX_AGE}`,
+    'HttpOnly',
+    'Secure',
+    'SameSite=None',
+    'Partitioned',
+  ].join('; ');
+  res.append('Set-Cookie', cookie);
+}
+
+function isOwnerDeviceCookieValid(req: Request, cfg: StoredAdminConfig | null): boolean {
+  if (!cfg || !cfg.deviceKeyHash) return false;
+  const cookies = parseCookies(req);
+  const rawKey = cookies[OWNER_DEVICE_COOKIE];
+  if (!rawKey || !/^[a-f0-9]{64}$/i.test(rawKey)) return false;
+  return safeEqualHex(hashTokenPlain(rawKey), cfg.deviceKeyHash);
+}
+
+function isAdminOriginAllowed(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const rawHost =
+    (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost)?.split(',')[0]?.trim() ||
+    req.headers.host ||
+    '';
+  if (!rawHost) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    return parsedOrigin.host.toLowerCase() === rawHost.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function getAdminAccessInfo(req: Request): {
+  mode: 'env' | 'claimed' | 'unclaimed';
+  isOwnerDevice: boolean;
+  canOpenPanel: boolean;
+} {
+  const mode = getAdminAuthMode();
+  if (mode === 'env') {
+    return { mode: 'env', isOwnerDevice: true, canOpenPanel: true };
+  }
+  if (mode === 'unclaimed') {
+    return { mode: 'unclaimed', isOwnerDevice: false, canOpenPanel: true };
+  }
+  const isOwnerDevice = isOwnerDeviceCookieValid(req, readAdminConfig());
+  return { mode: 'claimed', isOwnerDevice, canOpenPanel: isOwnerDevice };
+}
+
+function getClientIpKey(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
+  return first || req.socket.remoteAddress || 'unknown';
 }
 
 function isSmtpConfigured(): boolean {
@@ -732,6 +914,11 @@ function sanitizePaymentForAdmin(item: StoredPaymentRequest) {
 }
 
 function requireAdminAuth(req: Request, res: Response, next: NextFunction): void {
+  const access = getAdminAccessInfo(req);
+  if (access.mode === 'claimed' && !access.isOwnerDevice) {
+    res.status(403).json({ error: "This Owner Panel is permanently locked to the owner's device only." });
+    return;
+  }
   const header = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(header);
   if (!match) {
@@ -1022,7 +1209,7 @@ async function startServer() {
     });
   });
 
-  // Check if a logged-in email currently has an active (non-expired 30-day) approved payment
+  // Check if a logged-in email currently has active access (verified owner free token OR approved 30-day payment)
   app.get('/api/payments/check-access', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const email = String(req.query.email || '').trim().toLowerCase();
@@ -1031,6 +1218,26 @@ async function startServer() {
       return;
     }
     const now = Date.now();
+    // Free lifetime bypass is strictly allowed ONLY for rkpc2040@gmail.com with a valid server-issued owner Bearer token
+    if (email === OWNER_FREE_EMAIL && isValidOwnerBearer(req)) {
+      res.json({
+        approved: true,
+        lifetimeFree: true,
+        expired: false,
+        rejected: false,
+        hasRecord: true,
+        utr: null,
+        proofType: 'owner',
+        hasScreenshot: false,
+        approvedAt: now,
+        expiresAt: null,
+        daysRemaining: 36500,
+        validityDays: PAYMENT_VALIDITY_DAYS,
+        hasPending: false,
+        pendingRequestId: null,
+      });
+      return;
+    }
     const items = readPayments();
     const latestApproved = items
       .filter((p) => p.userEmail === email && p.status === 'approved')
@@ -1055,6 +1262,7 @@ async function startServer() {
     const proofType = latestApproved?.proofType || (latestApproved?.screenshotFile ? 'screenshot' : latestApproved ? 'utr' : null);
     res.json({
       approved,
+      lifetimeFree: false,
       expired,
       rejected,
       hasRecord,
@@ -1299,19 +1507,138 @@ async function startServer() {
     );
   });
 
-  // Admin panel status (tells UI whether passcode is configured via env, claimed once, or unclaimed)
-  app.get('/api/admin/state', (_req, res) => {
+  // Owner free-access login status (tells UI whether password is set via env, claimed once, or unclaimed)
+  app.get('/api/auth/owner-state', (_req, res) => {
     res.json({
-      mode: getAdminAuthMode(),
+      email: OWNER_FREE_EMAIL,
+      mode: getOwnerAuthMode(),
+    });
+  });
+
+  // One-time first-run setup for owner free-access password (locks itself permanently once claimed or if env var is set)
+  app.post('/api/auth/owner-setup', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const confirmPassword = String(req.body?.confirmPassword || '');
+
+    if (email !== OWNER_FREE_EMAIL) {
+      res.status(403).json({ error: 'Free owner access is restricted to the owner email only.' });
+      return;
+    }
+    if (getOwnerAuthMode() !== 'unclaimed') {
+      res.status(409).json({ error: 'Owner password is already configured. Please login.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Choose a password between 6 and 128 characters.' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'Passwords do not match.' });
+      return;
+    }
+
+    const { hash, salt } = hashPasscode(password);
+    writeOwnerConfig({ passcodeHash: hash, salt, claimedAt: Date.now() });
+    const ownerToken = createOwnerSessionToken();
+    res.status(201).json({
+      ok: true,
+      ownerToken,
+      approved: true,
+      lifetimeFree: true,
+      user: {
+        id: 'usr_owner_rkpc',
+        name: 'Owner',
+        email: OWNER_FREE_EMAIL,
+        createdAt: Date.now(),
+      },
+    });
+  });
+
+  // Server-verified owner free login (only rkpc2040@gmail.com with verified password bypasses payment gate)
+  app.post('/api/auth/owner-login', (req, res) => {
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkOwnerRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many failed attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (email !== OWNER_FREE_EMAIL) {
+      res.status(403).json({ error: 'Free owner login is only available for the owner email.' });
+      return;
+    }
+
+    const mode = getOwnerAuthMode();
+    if (mode === 'unclaimed') {
+      res.status(409).json({
+        needsSetup: true,
+        error: 'First-time owner setup required. Confirm your password below to lock it for free access.',
+      });
+      return;
+    }
+
+    if (!password || !verifyOwnerPassword(password)) {
+      recordOwnerLoginFailure(ip);
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    clearOwnerLoginFailures(ip);
+    const ownerToken = createOwnerSessionToken();
+    res.json({
+      ok: true,
+      ownerToken,
+      approved: true,
+      lifetimeFree: true,
+      user: {
+        id: 'usr_owner_rkpc',
+        name: 'Owner',
+        email: OWNER_FREE_EMAIL,
+        createdAt: Date.now(),
+      },
+    });
+  });
+
+  app.post('/api/auth/owner-logout', (req, res) => {
+    const header = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    if (match) {
+      ownerSessions.delete(hashToken(match[1].trim()));
+    }
+    res.json({ ok: true });
+  });
+
+  // Admin panel status (tells UI whether panel is unclaimed, env-overridden, or locked to the owner's device)
+  app.get('/api/admin/state', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const access = getAdminAccessInfo(req);
+    if (!access.canOpenPanel) {
+      res.json({
+        mode: 'claimed',
+        isOwnerDevice: false,
+        canOpenPanel: false,
+      });
+      return;
+    }
+    res.json({
+      mode: access.mode,
+      isOwnerDevice: access.isOwnerDevice,
+      canOpenPanel: true,
       notifyEmail: ADMIN_NOTIFY_EMAIL,
       smtpConfigured: isSmtpConfigured(),
     });
   });
 
-  // One-time first-run admin passcode setup (locks itself permanently once claimed or when ADMIN_PASSCODE env is set)
+  // One-time first-run admin passcode setup (locks itself permanently to this owner's device once claimed)
   app.post('/api/admin/claim', (req, res) => {
+    if (!isAdminOriginAllowed(req)) {
+      res.status(403).json({ error: 'Cross-origin admin setup request rejected.' });
+      return;
+    }
     if (getAdminAuthMode() !== 'unclaimed') {
-      res.status(409).json({ error: 'Admin passcode is already configured.' });
+      res.status(409).json({ error: 'Owner panel is already claimed and locked.' });
       return;
     }
     const passcode = String(req.body?.passcode || '').trim();
@@ -1320,35 +1647,69 @@ async function startServer() {
       return;
     }
     const { hash, salt } = hashPasscode(passcode);
-    writeAdminConfig({ passcodeHash: hash, salt, claimedAt: Date.now() });
+    const rawDeviceKey = crypto.randomBytes(32).toString('hex');
+    writeAdminConfig({
+      passcodeHash: hash,
+      salt,
+      claimedAt: Date.now(),
+      deviceKeyHash: hashTokenPlain(rawDeviceKey),
+    });
+    setOwnerDeviceCookie(res, rawDeviceKey);
 
     const rawToken = crypto.randomBytes(32).toString('hex');
     adminSessions.set(hashToken(rawToken), {
       createdAt: Date.now(),
       expiresAt: Date.now() + 12 * 60 * 60 * 1000,
     });
-    res.status(201).json({ token: rawToken });
+    res.status(201).json({ token: rawToken, isOwnerDevice: true, canOpenPanel: true });
   });
 
   app.post('/api/admin/login', (req, res) => {
-    if (getAdminAuthMode() === 'unclaimed') {
+    if (!isAdminOriginAllowed(req)) {
+      res.status(403).json({ error: 'Cross-origin admin login request rejected.' });
+      return;
+    }
+    const ipKey = getClientIpKey(req);
+    const now = Date.now();
+    const record = adminLoginAttempts.get(ipKey);
+    if (record && record.resetAt > now && record.count >= ADMIN_LOGIN_MAX_FAILURES) {
+      res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes.' });
+      return;
+    }
+
+    const mode = getAdminAuthMode();
+    if (mode === 'unclaimed') {
       res.status(409).json({ error: 'No admin passcode configured yet. Set one up first.' });
+      return;
+    }
+    if (mode === 'claimed' && !isOwnerDeviceCookieValid(req, readAdminConfig())) {
+      res.status(403).json({ error: "This Owner Panel is permanently locked to the owner's device only." });
       return;
     }
     const passcode = String(req.body?.passcode || '').trim();
     if (!passcode || !verifyPasscode(passcode)) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      adminLoginAttempts.set(ipKey, {
+        count: nextCount,
+        resetAt: record && record.resetAt > now ? record.resetAt : now + ADMIN_LOGIN_WINDOW_MS,
+      });
       res.status(401).json({ error: 'Incorrect admin passcode.' });
       return;
     }
+    adminLoginAttempts.delete(ipKey);
     const rawToken = crypto.randomBytes(32).toString('hex');
     adminSessions.set(hashToken(rawToken), {
       createdAt: Date.now(),
       expiresAt: Date.now() + 12 * 60 * 60 * 1000,
     });
-    res.json({ token: rawToken });
+    res.json({ token: rawToken, isOwnerDevice: true, canOpenPanel: true });
   });
 
   app.post('/api/admin/logout', (req, res) => {
+    if (!isAdminOriginAllowed(req)) {
+      res.status(403).json({ error: 'Cross-origin admin logout request rejected.' });
+      return;
+    }
     const header = req.headers.authorization || '';
     const match = /^Bearer\s+(.+)$/i.exec(header);
     if (match) {

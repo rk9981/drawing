@@ -11,6 +11,7 @@ interface StoredAccount extends LocalUser {
   iterations: number;
 }
 
+export const OWNER_FREE_EMAIL = 'rkpc2040@gmail.com';
 const ACCOUNTS_KEY = 'draftline_cad_accounts_v1';
 const SESSION_KEY = 'draftline_cad_session_v1';
 const BASE_DOC_KEY = 'draftline_cad_doc_v2';
@@ -162,6 +163,12 @@ export async function registerLocalAccount(params: {
   }
   if (!isValidEmail(email)) {
     return { ok: false, error: 'Please enter a valid email address.' };
+  }
+  if (email === OWNER_FREE_EMAIL) {
+    return {
+      ok: false,
+      error: 'This email is reserved for the owner account. Please use the Login tab.',
+    };
   }
   if (password.length < 6) {
     return { ok: false, error: 'Password must be at least 6 characters long.' };

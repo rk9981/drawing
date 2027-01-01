@@ -183,11 +183,15 @@ export default function App() {
   // (all registered accounts, drafts, and saved folders remain safely preserved).
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(null);
   const [paymentApproved, setPaymentApproved] = useState(false);
+  const [paymentLifetimeFree, setPaymentLifetimeFree] = useState(false);
+  const [ownerToken, setOwnerToken] = useState<string | null>(null);
   const [paymentUtr, setPaymentUtr] = useState<string | null>(null);
   const [paymentApprovedAt, setPaymentApprovedAt] = useState<number | null>(null);
   const [paymentExpiresAt, setPaymentExpiresAt] = useState<number | null>(null);
   const [paymentExpired, setPaymentExpired] = useState(false);
   const [checkingPaymentAccess, setCheckingPaymentAccess] = useState(false);
+  const [canOpenAdminPanel, setCanOpenAdminPanel] = useState(false);
+  const [adminSetupRequired, setAdminSetupRequired] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(() => {
     try {
       return new URLSearchParams(window.location.search).get('admin') === '1';
@@ -272,6 +276,40 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const handleAdminStateChange = useCallback(
+    ({ mode, canOpenPanel }: { mode: string; canOpenPanel: boolean }) => {
+      setCanOpenAdminPanel(canOpenPanel);
+      setAdminSetupRequired(mode === 'unclaimed');
+    },
+    []
+  );
+
+  // Check whether this browser is the sole registered owner device; auto-open setup on first-time unclaimed open
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/admin/state', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const allowed = Boolean(data.canOpenPanel);
+        const unclaimed = data.mode === 'unclaimed';
+        setCanOpenAdminPanel(allowed);
+        setAdminSetupRequired(unclaimed);
+        if (unclaimed) {
+          setAdminModalOpen(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCanOpenAdminPanel(false);
+          setAdminSetupRequired(false);
+        }
+      });
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -396,7 +434,11 @@ export default function App() {
   const authCheckSeqRef = useRef(0);
 
   const handleAuthSuccess = useCallback(
-    (user: LocalUser, isNewAccount: boolean) => {
+    (
+      user: LocalUser,
+      isNewAccount: boolean,
+      ownerMeta?: { ownerToken: string; lifetimeFree: boolean }
+    ) => {
       const seq = ++authCheckSeqRef.current;
       setCurrentUser(user);
       const nextDoc = loadDocumentForUser(user);
@@ -406,6 +448,25 @@ export default function App() {
       setHistory(createHistory(nextDoc));
       setSelectedIds([]);
       setActiveTool('select');
+
+      // Server-verified owner login opens the website immediately without payment
+      if (ownerMeta?.ownerToken && ownerMeta?.lifetimeFree) {
+        clearPendingPaySession(user.email);
+        setOwnerToken(ownerMeta.ownerToken);
+        setPaymentLifetimeFree(true);
+        setPaymentApproved(true);
+        setPaymentUtr(null);
+        setPaymentApprovedAt(Date.now());
+        setPaymentExpiresAt(null);
+        setPaymentExpired(false);
+        setCheckingPaymentAccess(false);
+        addLog('info', `Signed in as Owner (${user.email}) — Free lifetime access enabled.`);
+        window.setTimeout(() => canvasRef.current?.zoomExtents(), 60);
+        return;
+      }
+
+      setOwnerToken(null);
+      setPaymentLifetimeFree(false);
       addLog(
         'info',
         isNewAccount
@@ -527,7 +588,7 @@ export default function App() {
 
   // Automatically lock & show the ₹100 QR screen once the 30-day access period completes
   useEffect(() => {
-    if (!currentUser || !paymentApproved || !paymentExpiresAt) return;
+    if (!currentUser || !paymentApproved || paymentLifetimeFree || !paymentExpiresAt) return;
     const checkExpiry = () => {
       if (Date.now() >= paymentExpiresAt) {
         saveVerifiedPayment(currentUser.email, null);
@@ -586,7 +647,7 @@ export default function App() {
       window.removeEventListener('focus', reverifyServer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [addLog, currentUser, paymentApproved, paymentApprovedAt, paymentExpiresAt]);
+  }, [addLog, currentUser, paymentApproved, paymentLifetimeFree, paymentApprovedAt, paymentExpiresAt]);
 
   const handleAdminDecisionMade = useCallback(
     (item: AdminPaymentItem) => {
@@ -611,8 +672,18 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     authCheckSeqRef.current++;
+    if (ownerToken) {
+      fetch('/api/auth/owner-logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }).catch(() => {
+        // ignore network error on logout
+      });
+    }
     logoutLocalAccount();
     setCurrentUser(null);
+    setOwnerToken(null);
+    setPaymentLifetimeFree(false);
     setPaymentApproved(false);
     setPaymentUtr(null);
     setPaymentApprovedAt(null);
@@ -629,7 +700,7 @@ export default function App() {
     setSelectedIds([]);
     setActiveTool('select');
     addLog('info', 'Logged out. Please login to continue.');
-  }, [addLog]);
+  }, [addLog, ownerToken]);
 
   const commitDoc = useCallback((next: CadDocument) => {
     setHistory((prev) => pushHistory(prev, { ...next, updatedAt: Date.now() }));
@@ -1716,6 +1787,7 @@ export default function App() {
         onToggleFullscreen={handleToggleFullscreen}
         currentUser={currentUser}
         paymentApproved={paymentApproved}
+        paymentLifetimeFree={paymentLifetimeFree}
         paymentUtr={paymentUtr}
         paymentApprovedAt={paymentApprovedAt}
         paymentExpiresAt={paymentExpiresAt}
@@ -1741,7 +1813,7 @@ export default function App() {
                 setLegalTab(t);
                 setLegalModalOpen(true);
               }}
-              onOpenAdmin={() => setAdminModalOpen(true)}
+              onOpenAdmin={canOpenAdminPanel ? () => setAdminModalOpen(true) : undefined}
               onClose={() => undefined}
               onAuthSuccess={handleAuthSuccess}
             />
@@ -1757,7 +1829,7 @@ export default function App() {
               expiredAt={paymentExpiresAt}
               onApproved={handlePaymentApproved}
               onLogout={handleLogout}
-              onOpenAdmin={() => setAdminModalOpen(true)}
+              onOpenAdmin={canOpenAdminPanel ? () => setAdminModalOpen(true) : undefined}
               onOpenLegal={(t) => {
                 setLegalTab(t);
                 setLegalModalOpen(true);
@@ -1827,7 +1899,7 @@ export default function App() {
               setLegalTab(t);
               setLegalModalOpen(true);
             }}
-            onOpenAdmin={() => setAdminModalOpen(true)}
+            onOpenAdmin={canOpenAdminPanel ? () => setAdminModalOpen(true) : undefined}
           />
         </>
       )}
@@ -1839,15 +1911,18 @@ export default function App() {
           setLegalTab(t);
           setLegalModalOpen(true);
         }}
-        onOpenAdmin={() => setAdminModalOpen(true)}
+        onOpenAdmin={canOpenAdminPanel ? () => setAdminModalOpen(true) : undefined}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
       />
 
       <AdminPaymentsModal
-        open={adminModalOpen}
-        onClose={() => setAdminModalOpen(false)}
+        open={adminModalOpen || adminSetupRequired}
+        onClose={() => {
+          if (!adminSetupRequired) setAdminModalOpen(false);
+        }}
         onDecisionMade={handleAdminDecisionMade}
+        onAdminStateChange={handleAdminStateChange}
       />
 
       <LegalModal

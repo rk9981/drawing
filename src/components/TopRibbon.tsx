@@ -138,6 +138,7 @@ interface TopRibbonProps {
   onToggleFullscreen: () => void;
   currentUser: LocalUser | null;
   paymentApproved?: boolean;
+  paymentLifetimeFree?: boolean;
   paymentUtr?: string | null;
   paymentApprovedAt?: number | null;
   paymentExpiresAt?: number | null;
@@ -217,6 +218,7 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
   onToggleFullscreen,
   currentUser,
   paymentApproved = false,
+  paymentLifetimeFree = false,
   paymentUtr = null,
   paymentApprovedAt = null,
   paymentExpiresAt = null,
@@ -623,11 +625,13 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
         <div className="flex items-center gap-1 shrink-0">
           <div className="relative" ref={validityMenuRef}>
             {(() => {
-              const isActive = Boolean(currentUser && paymentApproved && paymentExpiresAt);
-              const isExpired = Boolean(currentUser && paymentExpired && paymentExpiresAt);
+              const isActive = Boolean(
+                currentUser && paymentApproved && (paymentLifetimeFree || paymentExpiresAt)
+              );
+              const isExpired = Boolean(currentUser && paymentExpired && paymentExpiresAt && !paymentLifetimeFree);
               const msLeft = paymentExpiresAt ? paymentExpiresAt - Date.now() : 0;
               const daysLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 86_400_000)) : 0;
-              const isExpiringSoon = isActive && daysLeft <= 3;
+              const isExpiringSoon = isActive && !paymentLifetimeFree && daysLeft <= 3;
               const paidDateStr = paymentApprovedAt
                 ? new Date(paymentApprovedAt).toLocaleDateString('en-IN', {
                     day: '2-digit',
@@ -648,11 +652,13 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                     type="button"
                     onClick={() => setValidityMenuOpen((v) => !v)}
                     title={
-                      isActive && expiryDateStr
-                        ? `Validity until ${expiryDateStr} (${daysLeft} days left)`
-                        : isExpired
-                          ? '30-day validity expired'
-                          : 'Check 30-day payment validity'
+                      paymentLifetimeFree
+                        ? 'Owner Account — Lifetime Free Access'
+                        : isActive && expiryDateStr
+                          ? `Validity until ${expiryDateStr} (${daysLeft} days left)`
+                          : isExpired
+                            ? '30-day validity expired'
+                            : 'Check 30-day payment validity'
                     }
                     className={`flex items-center gap-1 px-2 py-0.5 rounded-[2px] text-[10.5px] border cursor-pointer transition-colors ${
                       isActive
@@ -675,7 +681,9 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                             : 'text-[#38BDF8]'
                       }`}
                     />
-                    <span className="font-medium whitespace-nowrap">Validity</span>
+                    <span className="font-medium whitespace-nowrap">
+                      {paymentLifetimeFree ? 'Owner Free' : 'Validity'}
+                    </span>
                   </button>
 
                   {validityMenuOpen && (
@@ -697,26 +705,42 @@ export const TopRibbon = React.memo<TopRibbonProps>(({
                         </span>
                         <span
                           className={`px-1.5 py-0.5 rounded-[2px] text-[9.5px] font-semibold uppercase border ${
-                            isActive
-                              ? isExpiringSoon
-                                ? 'bg-[#78350F]/60 border-[#F59E0B]/60 text-[#FDE68A]'
-                                : 'bg-[#14532D]/60 border-[#22C55E]/50 text-[#86EFAC]'
-                              : isExpired
-                                ? 'bg-[#7F1D1D]/60 border-[#EF4444]/60 text-[#FECACA]'
-                                : 'bg-[#2B333E] border-[#475569] text-[#CBD5E1]'
+                            paymentLifetimeFree
+                              ? 'bg-[#14532D]/60 border-[#22C55E]/50 text-[#86EFAC]'
+                              : isActive
+                                ? isExpiringSoon
+                                  ? 'bg-[#78350F]/60 border-[#F59E0B]/60 text-[#FDE68A]'
+                                  : 'bg-[#14532D]/60 border-[#22C55E]/50 text-[#86EFAC]'
+                                : isExpired
+                                  ? 'bg-[#7F1D1D]/60 border-[#EF4444]/60 text-[#FECACA]'
+                                  : 'bg-[#2B333E] border-[#475569] text-[#CBD5E1]'
                           }`}
                         >
-                          {isActive
-                            ? `${daysLeft}d left`
-                            : isExpired
-                              ? 'Expired'
-                              : currentUser
-                                ? 'Pending'
-                                : 'Login'}
+                          {paymentLifetimeFree
+                            ? 'Owner Free'
+                            : isActive
+                              ? `${daysLeft}d left`
+                              : isExpired
+                                ? 'Expired'
+                                : currentUser
+                                  ? 'Pending'
+                                  : 'Login'}
                         </span>
                       </div>
 
-                      {isActive && expiryDateStr ? (
+                      {paymentLifetimeFree ? (
+                        <div className="p-2.5 rounded-[2px] bg-[#14532D]/35 border border-[#22C55E]/50 text-center">
+                          <div className="text-[9.5px] uppercase tracking-wider text-[#94A3B8]">
+                            Owner Access
+                          </div>
+                          <div className="mt-0.5 text-[14px] font-bold text-[#4ADE80]">
+                            Lifetime Free
+                          </div>
+                          <p className="mt-1.5 text-[10px] text-[#CBD5E1] leading-snug">
+                            <strong>{currentUser?.email}</strong> ke liye bina kisi payment ke website hamesha open rahegi.
+                          </p>
+                        </div>
+                      ) : isActive && expiryDateStr ? (
                         <>
                           <div className="p-2.5 mb-2 rounded-[2px] bg-[#14532D]/35 border border-[#22C55E]/50 text-center">
                             <div className="text-[9.5px] uppercase tracking-wider text-[#94A3B8]">

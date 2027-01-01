@@ -43,7 +43,7 @@ interface PaymentGateModalProps {
   expiredAt?: number | null;
   onApproved: (expiresAt?: number | null, approvedAt?: number | null, utr?: string | null) => void;
   onLogout: () => void;
-  onOpenAdmin: () => void;
+  onOpenAdmin?: () => void;
   onOpenLegal?: (tab: LegalTab) => void;
 }
 
@@ -722,8 +722,8 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
               ) : (
                 <div className="px-2.5 py-2 rounded-[2px] bg-[#78350F]/40 border border-[#F59E0B]/50 text-[10.5px] text-[#FDE68A] leading-snug">
                   {pending.smtpConfigured || smtpConfigured
-                    ? 'Screenshot save ho gaya hai, lekin email deliver nahi hua. Owner neeche Owner Verify Panel me screenshot dekh kar Confirm kar sakte hain.'
-                    : `Screenshot save ho gaya hai. ${pending.notifyEmail} par automatic email bhejne ke liye server settings me SMTP_HOST, SMTP_USER aur SMTP_PASS add karein. Tab tak owner neeche Owner Verify Panel se screenshot dekh kar Confirm kar sakte hain.`}
+                    ? 'Screenshot save ho gaya hai, lekin email deliver nahi hua. Owner apne registered device se review karke Confirm karenge.'
+                    : `Screenshot save ho gaya hai. ${pending.notifyEmail} par automatic email bhejne ke liye server settings me SMTP_HOST, SMTP_USER aur SMTP_PASS add karein. Tab tak owner apne registered device se review karke Confirm karenge.`}
                 </div>
               )}
 
@@ -796,16 +796,18 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
             </div>
           )}
 
-          {/* Footer: Owner Verify + Legal */}
+          {/* Footer: Owner Verify (only on owner device) + Legal */}
           <div className="pt-2 border-t border-[#334155] flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="mx-auto inline-flex items-center gap-1 text-[10.5px] text-[#94A3B8] hover:text-[#38BDF8] cursor-pointer"
-            >
-              <ShieldCheck className="w-3 h-3" />
-              <span>Owner Verify Panel</span>
-            </button>
+            {onOpenAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="mx-auto inline-flex items-center gap-1 text-[10.5px] text-[#94A3B8] hover:text-[#38BDF8] cursor-pointer"
+              >
+                <ShieldCheck className="w-3 h-3" />
+                <span>Owner Verify Panel</span>
+              </button>
+            )}
 
             {onOpenLegal && (
               <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[9.5px] text-[#64748B]">
