@@ -75,6 +75,44 @@ function savePendingSession(email: string, session: PendingSession | null): void
   }
 }
 
+function getMemoryPhotoKey(email: string): string {
+  return `draftline_receipt_mem_${email.trim().toLowerCase()}`;
+}
+
+function saveReceiptToMemory(
+  email: string,
+  photo: { dataUrl: string; name: string; bytes: number; savedAt: number } | null
+): void {
+  try {
+    const key = getMemoryPhotoKey(email);
+    if (!photo) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(photo));
+  } catch {
+    // Fallback safely to in-memory React state if browser storage quota is full
+  }
+}
+
+function loadReceiptFromMemory(
+  email: string
+): { dataUrl: string; name: string; bytes: number; savedAt: number } | null {
+  try {
+    const raw = sessionStorage.getItem(getMemoryPhotoKey(email));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.dataUrl === 'string' && parsed.dataUrl.startsWith('data:image/')) {
+      return {
+        dataUrl: parsed.dataUrl,
+        name: String(parsed.name || 'payment_screenshot.jpg'),
+        bytes: Number(parsed.bytes) || 0,
+        savedAt: Number(parsed.savedAt) || Date.now(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -88,9 +126,27 @@ function formatFileSize(bytes: number): string {
 async function readAndOptimizeScreenshot(
   file: File
 ): Promise<{ dataUrl: string; approxBytes: number; name: string }> {
-  const allowed = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-  if (!allowed.includes((file.type || '').toLowerCase())) {
-    throw new Error('Sirf PNG, JPG, ya WEBP screenshot photo upload karein.');
+  const mime = (file.type || '').toLowerCase();
+  const extMatch = /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.exec(file.name || '');
+  const allowedMimes = [
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/pjpeg',
+    'image/x-png',
+    'image/webp',
+    'image/gif',
+    'image/bmp',
+    'image/heic',
+    'image/heif',
+    'image/avif',
+  ];
+  const isImageLike =
+    allowedMimes.includes(mime) ||
+    mime.startsWith('image/') ||
+    ((!mime || mime === 'application/octet-stream') && Boolean(extMatch));
+  if (!isImageLike) {
+    throw new Error('Sirf screenshot image photo (PNG, JPG, WEBP) select karein.');
   }
   if (file.size > 15 * 1024 * 1024) {
     throw new Error('Photo size bahut bada hai. Kripya 15 MB se chhota screenshot chunein.');
@@ -113,8 +169,12 @@ async function readAndOptimizeScreenshot(
 
   const maxDim = 1200;
   const needsResize = img.width > maxDim || img.height > maxDim;
-  if (!needsResize && file.size <= 400 * 1024) {
-    return { dataUrl: rawDataUrl, approxBytes: file.size, name: file.name || 'payment_screenshot.png' };
+  const isStandardFastType =
+    (mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp') &&
+    !needsResize &&
+    file.size <= 350 * 1024;
+  if (isStandardFastType) {
+    return { dataUrl: rawDataUrl, approxBytes: file.size, name: file.name || 'payment_screenshot.jpg' };
   }
 
   const scale = needsResize ? Math.min(maxDim / img.width, maxDim / img.height) : 1;
@@ -170,7 +230,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [verifySecondsLeft, setVerifySecondsLeft] = useState(10);
+  const [verifySecondsLeft, setVerifySecondsLeft] = useState(60);
   const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState<PendingSession | null>(null);
   const approvedTimerRef = useRef<number | null>(null);
@@ -178,10 +238,10 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
   useEffect(() => {
     if (!submitting) {
-      setVerifySecondsLeft(10);
+      setVerifySecondsLeft(60);
       return;
     }
-    setVerifySecondsLeft(10);
+    setVerifySecondsLeft(60);
     const id = window.setInterval(() => {
       setVerifySecondsLeft((prev) => (prev > 1 ? prev - 1 : 1));
     }, 1000);
@@ -219,9 +279,16 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
       setStep('pending');
     } else {
       setPending(null);
-      setScreenshotDataUrl('');
-      setScreenshotName('');
-      setScreenshotBytes(0);
+      const memPhoto = loadReceiptFromMemory(user.email);
+      if (memPhoto) {
+        setScreenshotDataUrl(memPhoto.dataUrl);
+        setScreenshotName(memPhoto.name);
+        setScreenshotBytes(memPhoto.bytes);
+      } else {
+        setScreenshotDataUrl('');
+        setScreenshotName('');
+        setScreenshotBytes(0);
+      }
       setStep('qr');
     }
 
@@ -247,7 +314,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
       }
       approvedTimerRef.current = window.setTimeout(() => {
         onApproved(expiresAt ?? null, approvedAt ?? null, verifiedUtr ?? null);
-      }, 900);
+      }, 300);
     },
     [onApproved, user.email]
   );
@@ -337,95 +404,134 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
     };
   }, [triggerUnlock, user.email]);
 
+  const submitScreenshotData = useCallback(
+    async (dataUrl: string, fileName: string) => {
+      setError('');
+      setSubmitting(true);
+      const controller = new AbortController();
+      const abortTimer = window.setTimeout(() => controller.abort(), 65000);
+      try {
+        const res = await fetch('/api/payments/submit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            userId: user.id,
+            userName: user.name,
+            userEmail: user.email,
+            screenshotDataUrl: dataUrl,
+            screenshotName: fileName,
+          }),
+        });
+        const rawText = await res.text();
+        let data: Record<string, unknown> = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok) {
+          setError(
+            typeof data?.error === 'string' && data.error
+              ? data.error
+              : `Verification request error (${res.status}). Kripya clear receipt photo select karein.`
+          );
+          return;
+        }
+        const verificationObj = (data?.verification || {}) as Record<string, unknown>;
+        if (data?.alreadyApproved || (data?.autoApproved && data?.status === 'approved')) {
+          saveReceiptToMemory(user.email, null);
+          triggerUnlock(
+            (data.expiresAt as number | null) ?? null,
+            (data.approvedAt as number | null) ?? null,
+            (data.utr as string | null) ?? null
+          );
+          return;
+        }
+
+        if (data?.status === 'rejected') {
+          savePendingSession(user.email, null);
+          setPending(null);
+          setError(
+            verificationObj?.reason
+              ? String(verificationObj.reason)
+              : `Yeh screenshot rules (asli receipt, sahi QR payee, ₹${amountInr}, aaj ki date aur 8 ghante ke andar) se match nahi hua.`
+          );
+          setStep('rejected');
+          return;
+        }
+
+        const nextPending: PendingSession = {
+          requestId: String(data.requestId),
+          pollToken: String(data.pollToken),
+          screenshotName: String(data.screenshotName || fileName || 'payment_screenshot.jpg'),
+          hasScreenshot: Boolean(data.hasScreenshot ?? true),
+          utr: data.utr ? String(data.utr) : undefined,
+          amountInr: Number(data.amountInr) || amountInr,
+          notifyEmail: String(data.notifyEmail || notifyEmail),
+          emailSent: Boolean(data.emailSent),
+          smtpConfigured: Boolean(data.smtpConfigured),
+          verificationReason: verificationObj?.reason ? String(verificationObj.reason) : null,
+        };
+        setPending(nextPending);
+        savePendingSession(user.email, nextPending);
+        setStep('pending');
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setError('1 minute me verification poora nahi hua. Internet check karke Verify dobara click karein.');
+        } else {
+          setError('Connection problem. Internet check karke dobara try karein.');
+        }
+      } finally {
+        window.clearTimeout(abortTimer);
+        setSubmitting(false);
+      }
+    },
+    [amountInr, notifyEmail, triggerUnlock, user.email, user.id, user.name]
+  );
+
   const handleSelectFile = async (file: File | null | undefined) => {
     if (!file) return;
     setError('');
+    setPending(null);
     setProcessingFile(true);
+    setStep('screenshot');
+    let optimized: { dataUrl: string; approxBytes: number; name: string } | null = null;
     try {
-      const optimized = await readAndOptimizeScreenshot(file);
+      optimized = await readAndOptimizeScreenshot(file);
+      // Save photo straight into website memory (saving = uploaded)
+      saveReceiptToMemory(user.email, {
+        dataUrl: optimized.dataUrl,
+        name: optimized.name,
+        bytes: optimized.approxBytes,
+        savedAt: Date.now(),
+      });
       setScreenshotDataUrl(optimized.dataUrl);
       setScreenshotName(optimized.name);
       setScreenshotBytes(optimized.approxBytes);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load screenshot.');
+      setProcessingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
     } finally {
       setProcessingFile(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+    if (optimized) {
+      await submitScreenshotData(optimized.dataUrl, optimized.name);
     }
   };
 
   const handleScreenshotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
     if (!screenshotDataUrl) {
       setError('Kripya pehle payment ka screenshot photo upload karein.');
       return;
     }
-
-    setSubmitting(true);
-    const controller = new AbortController();
-    const abortTimer = window.setTimeout(() => controller.abort(), 12000);
-    try {
-      const res = await fetch('/api/payments/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          userId: user.id,
-          userName: user.name,
-          userEmail: user.email,
-          screenshotDataUrl,
-          screenshotName,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(data?.error || 'Screenshot upload nahi ho saka. Dobara koshish karein.');
-        return;
-      }
-      if (data?.alreadyApproved || (data?.autoApproved && data?.status === 'approved')) {
-        triggerUnlock(data.expiresAt ?? null, data.approvedAt ?? null, data.utr ?? null);
-        return;
-      }
-
-      if (data?.status === 'rejected') {
-        savePendingSession(user.email, null);
-        setPending(null);
-        setError(
-          data?.verification?.reason
-            ? String(data.verification.reason)
-            : 'Uploaded screenshot verify nahi ho saka. Kripya sahi aur clear ₹100 payment receipt upload karein.'
-        );
-        setStep('rejected');
-        return;
-      }
-
-      const nextPending: PendingSession = {
-        requestId: String(data.requestId),
-        pollToken: String(data.pollToken),
-        screenshotName: data.screenshotName || screenshotName || 'payment_screenshot.jpg',
-        hasScreenshot: Boolean(data.hasScreenshot ?? true),
-        utr: data.utr ? String(data.utr) : undefined,
-        amountInr: Number(data.amountInr) || amountInr,
-        notifyEmail: String(data.notifyEmail || notifyEmail),
-        emailSent: Boolean(data.emailSent),
-        smtpConfigured: Boolean(data.smtpConfigured),
-        verificationReason: data?.verification?.reason ? String(data.verification.reason) : null,
-      };
-      setPending(nextPending);
-      savePendingSession(user.email, nextPending);
-      setStep('pending');
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setError('Verification me 10 second se zyada samay laga. Kripya screenshot dobara submit karein.');
-      } else {
-        setError('Network error while uploading screenshot. Please check your connection and try again.');
-      }
-    } finally {
-      window.clearTimeout(abortTimer);
-      setSubmitting(false);
-    }
+    await submitScreenshotData(screenshotDataUrl, screenshotName);
   };
+  // Unused catch/finally block removed cleanly (handled inside submitScreenshotData)
 
   const stepIndex = step === 'qr' ? 0 : step === 'screenshot' ? 1 : 2;
 
@@ -498,6 +604,16 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
         {/* Body */}
         <div className="p-4 flex flex-col gap-3">
+          {/* Shared one-click file input accessible from QR, Screenshot, and Rejected screens */}
+          <input
+            id="draftline-screenshot-input"
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => void handleSelectFile(e.target.files?.[0])}
+          />
+
           {step === 'qr' && (
             <>
               {expired && (
@@ -546,17 +662,13 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setError('');
-                  setStep('screenshot');
-                }}
+              <label
+                htmlFor="draftline-screenshot-input"
                 className="w-full py-2.5 rounded-[2px] bg-[#16A34A] hover:bg-[#15803D] text-white text-[12.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <ImagePlus className="w-4 h-4" />
-                <span>I Have Paid ₹{amountInr} — Upload Screenshot</span>
-              </button>
+                <span>One-Click Upload ₹{amountInr} Screenshot &amp; Open</span>
+              </label>
             </>
           )}
 
@@ -579,22 +691,13 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                   Upload ₹{amountInr} Payment Screenshot
                 </h3>
                 <p className="mt-1 text-[10.5px] text-[#94A3B8] leading-snug">
-                  Sirf <strong className="text-[#CBD5E1]">aaj ki date aur 4 ghante ke andar</strong> ka PhonePe / GPay / Paytm receipt upload karein jisme <strong className="text-[#CBD5E1]">₹{amountInr}, Date, Time, UTR aur QR payee</strong> saaf dikhe. 10 second me auto-verify hokar website open ho jayegi.
+                  Sirf <strong className="text-[#CBD5E1]">aaj ki date aur 8 ghante ke andar</strong> ka PhonePe / GPay / Paytm receipt select karein — photo website memory me save hote hi verify hoga (1 minute tak wait time) aur <strong className="text-[#4ADE80]">verify hote hi website open</strong> ho jayegi.
                 </p>
               </div>
 
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                className="hidden"
-                onChange={(e) => void handleSelectFile(e.target.files?.[0])}
-              />
-
               {!screenshotDataUrl ? (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                <label
+                  htmlFor="draftline-screenshot-input"
                   onDragOver={(e) => {
                     e.preventDefault();
                     setIsDragging(true);
@@ -605,8 +708,9 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                     setIsDragging(false);
                     void handleSelectFile(e.dataTransfer.files?.[0]);
                   }}
-                  disabled={processingFile}
                   className={`w-full py-7 px-4 rounded-[3px] border-2 border-dashed flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors ${
+                    processingFile ? 'pointer-events-none opacity-80' : ''
+                  } ${
                     isDragging
                       ? 'border-[#38BDF8] bg-[#0EA5E9]/15 text-white'
                       : 'border-[#475569] hover:border-[#38BDF8] bg-[#161B22] hover:bg-[#1E2631] text-[#CBD5E1]'
@@ -623,14 +727,14 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                         <Upload className="w-5 h-5" />
                       </div>
                       <div className="text-[12.5px] font-semibold text-white">
-                        Click to Upload Payment Screenshot
+                        One-Click Upload Payment Screenshot
                       </div>
                       <div className="text-[10.5px] text-[#94A3B8]">
-                        PNG, JPG, ya WEBP photo select karein (ya drag &amp; drop)
+                        Tap / click karein (PNG, JPG, WEBP ya phone gallery photo)
                       </div>
                     </>
                   )}
-                </button>
+                </label>
               ) : (
                 <div className="rounded-[3px] bg-[#161B22] border border-[#38BDF8]/50 p-2.5 flex flex-col gap-2">
                   <div className="w-full max-h-[240px] rounded-[2px] overflow-hidden bg-[#0B1120] border border-[#334155] flex items-center justify-center">
@@ -646,16 +750,16 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                       <div className="text-[#94A3B8]">{formatFileSize(screenshotBytes)}</div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
+                      <label
+                        htmlFor="draftline-screenshot-input"
                         className="px-2 py-1 rounded-[2px] bg-[#2B333E] hover:bg-[#3B4656] border border-[#475569] text-[#E2E8F0] cursor-pointer"
                       >
                         Change
-                      </button>
+                      </label>
                       <button
                         type="button"
                         onClick={() => {
+                          saveReceiptToMemory(user.email, null);
                           setScreenshotDataUrl('');
                           setScreenshotName('');
                           setScreenshotBytes(0);
@@ -685,7 +789,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 {submitting && (
                   <span
                     className="pointer-events-none absolute inset-y-0 left-0 bg-[#38BDF8]/30 transition-all duration-1000 ease-linear"
-                    style={{ width: `${Math.min(100, (11 - verifySecondsLeft) * 10)}%` }}
+                    style={{ width: `${Math.min(100, ((61 - verifySecondsLeft) / 60) * 100)}%` }}
                   />
                 )}
                 <span className="relative inline-flex items-center gap-1.5">
@@ -812,27 +916,19 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
               </div>
               <div>
                 <h3 className="text-[13.5px] font-semibold text-white">
-                  Screenshot Could Not Be Verified
+                  Receipt Details Mismatch
                 </h3>
                 <p className="mt-1 text-[11px] text-[#FECACA] leading-snug">
                   {error ||
-                    'Aapka uploaded payment screenshot verify nahi ho saka. Kripya asli, bina edit kiya hua, sahi QR code, aaj ki date aur 4 ghante ke andar ka ₹100 receipt screenshot dobara upload karein.'}
+                    `Kripya asli, bina edit kiya hua, sahi QR code, aaj ki date aur 8 ghante ke andar ka ₹${amountInr} receipt photo select karein.`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setError('');
-                  setPending(null);
-                  setScreenshotDataUrl('');
-                  setScreenshotName('');
-                  setScreenshotBytes(0);
-                  setStep('screenshot');
-                }}
-                className="w-full py-2 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] text-white text-[12px] font-semibold cursor-pointer"
+              <label
+                htmlFor="draftline-screenshot-input"
+                className="w-full py-2.5 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] text-white text-[12px] font-semibold cursor-pointer text-center"
               >
-                Upload Screenshot Again
-              </button>
+                Choose Clear Receipt &amp; Verify
+              </label>
             </div>
           )}
 

@@ -41,11 +41,11 @@ const QR_IMAGE_PATH = path.resolve(
   process.cwd(),
   'public/assets/aistudio/WhatsApp_Image_2026-12-31_at_1.09.38_PM_b91ceccc.jpeg'
 );
-const MAX_RECEIPT_AGE_HOURS = 4;
-const MAX_RECEIPT_AGE_MINUTES = MAX_RECEIPT_AGE_HOURS * 60; // Strictly under 4 hours
+const MAX_RECEIPT_AGE_HOURS = 8;
+const MAX_RECEIPT_AGE_MINUTES = MAX_RECEIPT_AGE_HOURS * 60; // Strictly under 8 hours
 const MAX_CLOCK_SKEW_MINUTES = 5;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-const VERIFY_TIMEOUT_MS = 9500; // Strict 9.5s cap so verification always finishes within 10 seconds
+const VERIFY_TIMEOUT_MS = 60_000; // Up to 1 minute for slow mobile uploads/network
 
 type PaymentStatus = 'pending' | 'approved' | 'rejected';
 
@@ -765,11 +765,10 @@ async function verifyPaymentScreenshot(opts: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const interactionPromise = aiClient.interactions.create(
       {
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         store: false,
         system_instruction:
           'You are a fast, strict forensic auditor for Indian UPI payment receipts (PhonePe, GPay, Paytm, BHIM, bank UPI). Never guess digits, dates, or names. Set looksEdited=true if any text/font/color/overlay/alignment looks fake or edited. Set isPaymentReceipt=false for QR screens, home/balance screens, chats, or unrelated images.',
-        generation_config: { thinking_level: 'low' },
         input: [
           {
             type: 'image',
@@ -829,7 +828,7 @@ async function verifyPaymentScreenshot(opts: {
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new Error('Verification timed out after 10 seconds'));
+        reject(new Error('Verification timed out after 1 minute'));
       }, VERIFY_TIMEOUT_MS);
     });
 
@@ -973,7 +972,7 @@ async function verifyPaymentScreenshot(opts: {
       reasons.push('Screenshot me aaj ki payment date clearly nahi dikh rahi hai.');
     } else if (!detectedTime) {
       verdict = 'review';
-      reasons.push('Screenshot me payment time clearly nahi dikh raha hai (4 ghante ke andar ka time zaroori hai).');
+      reasons.push(`Screenshot me payment time clearly nahi dikh raha hai (${MAX_RECEIPT_AGE_HOURS} ghante ke andar ka time zaroori hai).`);
     } else if (confidence < 0.85) {
       verdict = 'review';
       reasons.push('Screenshot ki clarity ya verification confidence kam hai — manual check zaroori hai.');
@@ -2294,6 +2293,34 @@ async function startServer() {
     };
     writePayments(items);
     res.json({ payment: sanitizePaymentForAdmin(items[idx]) });
+  });
+
+  // Ensure /api/* errors (e.g. oversized payload or malformed JSON) always return JSON
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const apiErr = err as { type?: string; status?: number; statusCode?: number; message?: string };
+    if (apiErr.type === 'entity.too.large' || apiErr.status === 413 || apiErr.statusCode === 413) {
+      res.status(413).json({
+        error: 'Screenshot photo size limit se bada hai. Kripya chhota ya clear screenshot select karein.',
+      });
+      return;
+    }
+    if (err instanceof SyntaxError && (apiErr.status === 400 || apiErr.type === 'entity.parse.failed')) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    const code =
+      typeof apiErr.status === 'number' && apiErr.status >= 400 && apiErr.status < 600
+        ? apiErr.status
+        : typeof apiErr.statusCode === 'number' && apiErr.statusCode >= 400 && apiErr.statusCode < 600
+          ? apiErr.statusCode
+          : 500;
+    res.status(code).json({
+      error: code >= 500 ? 'Internal server error. Please try again.' : apiErr.message || 'Request error.',
+    });
   });
 
   // Mount Vite middleware in dev or static build in production
