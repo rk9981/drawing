@@ -148,8 +148,8 @@ async function readAndOptimizeScreenshot(
   if (!isImageLike) {
     throw new Error('Sirf screenshot image photo (PNG, JPG, WEBP) select karein.');
   }
-  if (file.size > 15 * 1024 * 1024) {
-    throw new Error('Photo size bahut bada hai. Kripya 15 MB se chhota screenshot chunein.');
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error('Photo size bahut bada hai. Kripya 25 MB se chhota screenshot chunein.');
   }
 
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -159,13 +159,22 @@ async function readAndOptimizeScreenshot(
     reader.readAsDataURL(file);
   });
 
-  // Load into Image so we can downscale very high-resolution mobile screenshots cleanly
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Invalid image file.'));
-    el.src = rawDataUrl;
-  });
+  // Load into Image so we can downscale very high-resolution mobile screenshots cleanly.
+  // If browser decoding fails on a valid-sized file, send raw dataUrl directly to server.
+  let img: HTMLImageElement;
+  try {
+    img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('image_decode_fallback'));
+      el.src = rawDataUrl;
+    });
+  } catch {
+    if (file.size <= 3.8 * 1024 * 1024 && rawDataUrl.startsWith('data:')) {
+      return { dataUrl: rawDataUrl, approxBytes: file.size, name: file.name || 'payment_screenshot.jpg' };
+    }
+    throw new Error('Photo read nahi hua. Kripya PNG, JPG ya WEBP screenshot chunein.');
+  }
 
   const maxDim = 1200;
   const needsResize = img.width > maxDim || img.height > maxDim;
@@ -410,19 +419,43 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
       setSubmitting(true);
       const controller = new AbortController();
       const abortTimer = window.setTimeout(() => controller.abort(), 65000);
+      const payload = JSON.stringify({
+        userId: user.id,
+        userName: user.name,
+        userEmail: user.email,
+        screenshotDataUrl: dataUrl,
+        screenshotName: fileName,
+      });
       try {
-        const res = await fetch('/api/payments/submit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            userId: user.id,
-            userName: user.name,
-            userEmail: user.email,
-            screenshotDataUrl: dataUrl,
-            screenshotName: fileName,
-          }),
-        });
+        let res: Response | null = null;
+        let lastFetchErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            res = await fetch('/api/payments/submit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: payload,
+            });
+            if (attempt === 0 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+              await new Promise((r) => window.setTimeout(r, 700));
+              continue;
+            }
+            break;
+          } catch (fetchErr) {
+            lastFetchErr = fetchErr;
+            if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
+              throw fetchErr;
+            }
+            if (attempt === 0) {
+              await new Promise((r) => window.setTimeout(r, 700));
+              continue;
+            }
+          }
+        }
+        if (!res) {
+          throw lastFetchErr instanceof Error ? lastFetchErr : new Error('Network error');
+        }
         const rawText = await res.text();
         let data: Record<string, unknown> = {};
         try {
@@ -455,7 +488,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
           setError(
             verificationObj?.reason
               ? String(verificationObj.reason)
-              : `Yeh screenshot rules (asli receipt, sahi QR payee, ₹${amountInr}, aaj ki date aur 8 ghante ke andar) se match nahi hua.`
+              : `Yeh screenshot rules (asli receipt, sahi QR payee, ₹${amountInr} aur pichhle 1 mahine ke andar ki date) se match nahi hua.`
           );
           setStep('rejected');
           return;
@@ -691,7 +724,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                   Upload ₹{amountInr} Payment Screenshot
                 </h3>
                 <p className="mt-1 text-[10.5px] text-[#94A3B8] leading-snug">
-                  Sirf <strong className="text-[#CBD5E1]">aaj ki date aur 8 ghante ke andar</strong> ka PhonePe / GPay / Paytm receipt select karein — photo website memory me save hote hi verify hoga (1 minute tak wait time) aur <strong className="text-[#4ADE80]">verify hote hi website open</strong> ho jayegi.
+                  <strong className="text-[#CBD5E1]">Pichhle 1 mahine (30 din) ke andar</strong> ka PhonePe / GPay / Paytm receipt select karein — photo website memory me save hote hi verify hoga (1 minute tak wait time) aur <strong className="text-[#4ADE80]">verify hote hi website open</strong> ho jayegi.
                 </p>
               </div>
 
@@ -920,7 +953,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 </h3>
                 <p className="mt-1 text-[11px] text-[#FECACA] leading-snug">
                   {error ||
-                    `Kripya asli, bina edit kiya hua, sahi QR code, aaj ki date aur 8 ghante ke andar ka ₹${amountInr} receipt photo select karein.`}
+                    `Kripya asli, bina edit kiya hua, sahi QR code aur pichhle 1 mahine (30 din) ke andar ka ₹${amountInr} receipt photo select karein.`}
                 </p>
               </div>
               <label

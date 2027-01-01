@@ -41,8 +41,9 @@ const QR_IMAGE_PATH = path.resolve(
   process.cwd(),
   'public/assets/aistudio/WhatsApp_Image_2026-12-31_at_1.09.38_PM_b91ceccc.jpeg'
 );
-const MAX_RECEIPT_AGE_HOURS = 8;
-const MAX_RECEIPT_AGE_MINUTES = MAX_RECEIPT_AGE_HOURS * 60; // Strictly under 8 hours
+const MAX_RECEIPT_AGE_DAYS = 30;
+const MAX_RECEIPT_AGE_HOURS = MAX_RECEIPT_AGE_DAYS * 24;
+const MAX_RECEIPT_AGE_MINUTES = MAX_RECEIPT_AGE_DAYS * 24 * 60; // Up to 1 month (30 days) back
 const MAX_CLOCK_SKEW_MINUTES = 5;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const VERIFY_TIMEOUT_MS = 60_000; // Up to 1 minute for slow mobile uploads/network
@@ -287,9 +288,12 @@ function detectImageType(buf: Buffer): { ext: 'png' | 'jpg' | 'webp'; mime: stri
 function parseScreenshotDataUrl(
   raw: string
 ): { buf: Buffer; ext: 'png' | 'jpg' | 'webp'; mime: string } | null {
-  const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw.trim());
+  const match =
+    /^data:(?:image\/(?:png|jpeg|jpg|pjpeg|x-png|webp)|application\/octet-stream);base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+      raw.trim()
+    );
   if (!match) return null;
-  const base64Clean = match[2].replace(/\s+/g, '');
+  const base64Clean = match[1].replace(/\s+/g, '');
   if (!base64Clean) return null;
   const buf = Buffer.from(base64Clean, 'base64');
   if (buf.length < 32 || buf.length > MAX_SCREENSHOT_BYTES) return null;
@@ -616,8 +620,13 @@ function getIstReceiptAgeMinutes(dateYmd: string, timeHhMm: string, nowMs: numbe
 }
 
 function formatAgeHindi(ageMinutes: number): string {
-  const hrs = Math.floor(ageMinutes / 60);
-  const mins = ageMinutes % 60;
+  const days = Math.floor(ageMinutes / (24 * 60));
+  const remAfterDays = ageMinutes % (24 * 60);
+  const hrs = Math.floor(remAfterDays / 60);
+  const mins = remAfterDays % 60;
+  if (days >= 1) {
+    return hrs > 0 ? `${days} din ${hrs} ghante` : `${days} din`;
+  }
   if (hrs <= 0) return `${mins} min`;
   if (mins === 0) return `${hrs} ghante`;
   return `${hrs} ghante ${mins} min`;
@@ -777,7 +786,7 @@ async function verifyPaymentScreenshot(opts: {
           },
           {
             type: 'text',
-            text: `Fast audit: genuine completed UPI receipt >= ₹${opts.expectedAmountInr}? Current IST=${todayIst} ${nowTimeIst}. Expected QR payee: Name="${expectedQr.payeeName || 'unknown'}", UPI="${expectedQr.upiId || 'unknown'}". Return paymentDate strictly YYYY-MM-DD and paymentTime strictly 24-hour HH:MM (empty string if unreadable). Keep tamperingSigns and reason under 12 words.`,
+            text: `Fast audit: genuine completed UPI receipt >= ₹${opts.expectedAmountInr}? Current IST=${todayIst} ${nowTimeIst}. Receipts up to 30 days (1 month) old are valid; reject future dates. Expected QR payee: Name="${expectedQr.payeeName || 'unknown'}", UPI="${expectedQr.upiId || 'unknown'}". Return paymentDate strictly YYYY-MM-DD and paymentTime strictly 24-hour HH:MM (empty string if unreadable). Keep tamperingSigns and reason under 12 words.`,
           },
         ],
         response_format: {
@@ -905,12 +914,13 @@ async function verifyPaymentScreenshot(opts: {
       detectedDate && detectedTime
         ? getIstReceiptAgeMinutes(detectedDate, detectedTime, checkedAt)
         : null;
-    const isTodayIst = dateDiffDays === 0;
-    const isWithinFourHours =
-      receiptAgeMinutes !== null &&
-      receiptAgeMinutes >= -MAX_CLOCK_SKEW_MINUTES &&
-      receiptAgeMinutes <= MAX_RECEIPT_AGE_MINUTES;
-    const dateValid = isTodayIst && isWithinFourHours;
+    const isWithinOneMonth =
+      dateDiffDays !== null && dateDiffDays >= 0 && dateDiffDays <= MAX_RECEIPT_AGE_DAYS;
+    const isTimeNotFuture =
+      receiptAgeMinutes === null || receiptAgeMinutes >= -MAX_CLOCK_SKEW_MINUTES;
+    const isWithinExactWindow =
+      receiptAgeMinutes === null || receiptAgeMinutes <= MAX_RECEIPT_AGE_MINUTES;
+    const dateValid = isWithinOneMonth && isTimeNotFuture && isWithinExactWindow;
 
     const reasons: string[] = [];
     let verdict: PaymentVerificationResult['verdict'] = 'review';
@@ -940,10 +950,10 @@ async function verifyPaymentScreenshot(opts: {
     } else if (dateDiffDays !== null && dateDiffDays < 0) {
       verdict = 'rejected';
       reasons.push(`Screenshot ki date (${detectedDate}) future ki hai — valid receipt nahi hai.`);
-    } else if (dateDiffDays !== null && dateDiffDays > 0) {
+    } else if (dateDiffDays !== null && dateDiffDays > MAX_RECEIPT_AGE_DAYS) {
       verdict = 'rejected';
       reasons.push(
-        `Screenshot ki date (${detectedDate}) aaj (${todayIst}) ki nahi hai. Ek din ya usse purana screenshot accept nahi hoga.`
+        `Screenshot ki date (${detectedDate}) 1 mahine (${MAX_RECEIPT_AGE_DAYS} din) se purani hai (${dateDiffDays} din pehle). Pichhle 1 mahine ke andar ka ₹${opts.expectedAmountInr} payment screenshot upload karein.`
       );
     } else if (receiptAgeMinutes !== null && receiptAgeMinutes < -MAX_CLOCK_SKEW_MINUTES) {
       verdict = 'rejected';
@@ -951,7 +961,7 @@ async function verifyPaymentScreenshot(opts: {
     } else if (receiptAgeMinutes !== null && receiptAgeMinutes > MAX_RECEIPT_AGE_MINUTES) {
       verdict = 'rejected';
       reasons.push(
-        `Screenshot ka payment time (${detectedTime}) ${MAX_RECEIPT_AGE_HOURS} ghante se purana hai (${formatAgeHindi(receiptAgeMinutes)} pehle). Sirf aaj aur ${MAX_RECEIPT_AGE_HOURS} ghante ke andar ka ₹${opts.expectedAmountInr} payment screenshot upload karein.`
+        `Screenshot ka payment time 1 mahine (${MAX_RECEIPT_AGE_DAYS} din) se purana hai (${formatAgeHindi(receiptAgeMinutes)} pehle). Pichhle 1 mahine ke andar ka ₹${opts.expectedAmountInr} payment screenshot upload karein.`
       );
     } else if (detectedStatus !== 'success') {
       verdict = 'review';
@@ -969,17 +979,14 @@ async function verifyPaymentScreenshot(opts: {
       );
     } else if (!detectedDate) {
       verdict = 'review';
-      reasons.push('Screenshot me aaj ki payment date clearly nahi dikh rahi hai.');
-    } else if (!detectedTime) {
-      verdict = 'review';
-      reasons.push(`Screenshot me payment time clearly nahi dikh raha hai (${MAX_RECEIPT_AGE_HOURS} ghante ke andar ka time zaroori hai).`);
+      reasons.push(`Screenshot me payment date clearly nahi dikh rahi hai (pichhle ${MAX_RECEIPT_AGE_DAYS} din ke andar ki date zaroori hai).`);
     } else if (confidence < 0.85) {
       verdict = 'review';
       reasons.push('Screenshot ki clarity ya verification confidence kam hai — manual check zaroori hai.');
     } else {
       verdict = 'verified';
       reasons.push(
-        `Verified ₹${detectedAmountInr} payment to ${expectedQr.payeeName || 'Owner QR'} today at ${detectedTime}${detectedApp ? ` via ${detectedApp}` : ''} (Ref: ${detectedUtr}).`
+        `Verified ₹${detectedAmountInr} payment to ${expectedQr.payeeName || 'Owner QR'} on ${detectedDate}${detectedTime ? ` at ${detectedTime}` : ''}${detectedApp ? ` via ${detectedApp}` : ''} (Ref: ${detectedUtr}).`
       );
     }
 
@@ -1353,7 +1360,7 @@ async function startServer() {
   // Submit payment screenshot (or optional legacy UTR) for ₹100 verification — route-scoped 8mb JSON limit
   app.post(
     '/api/payments/submit',
-    express.json({ limit: '8mb' }),
+    express.json({ limit: '12mb' }),
     async (req: Request, res: Response) => {
       const userId = String(req.body?.userId || '').trim().slice(0, 80);
       const userName = String(req.body?.userName || '').trim().slice(0, 80);
@@ -1572,8 +1579,9 @@ async function startServer() {
       smtpConfigured: isSmtpConfigured(),
       qrImageUrl: QR_IMAGE_REL_URL,
       qrPayeeName: qrPayee.payeeName || null,
+      maxReceiptAgeDays: MAX_RECEIPT_AGE_DAYS,
       maxReceiptAgeHours: MAX_RECEIPT_AGE_HOURS,
-      todayOnly: true,
+      todayOnly: false,
     });
   });
 

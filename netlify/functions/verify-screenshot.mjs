@@ -3,7 +3,8 @@ import { GoogleGenAI } from '@google/genai';
 const EXPECTED_AMOUNT_INR = Number(process.env.PAYMENT_AMOUNT_INR || 100);
 const EXPECTED_UPI = (process.env.PAYMENT_UPI_ID || '').trim().toLowerCase();
 const EXPECTED_PAYEE = (process.env.PAYMENT_PAYEE_NAME || 'RAMESH KUMAR PANDEY').trim();
-const MAX_RECEIPT_AGE_MINUTES = 8 * 60;
+const MAX_RECEIPT_AGE_DAYS = 30;
+const MAX_RECEIPT_AGE_MINUTES = MAX_RECEIPT_AGE_DAYS * 24 * 60;
 const MAX_CLOCK_SKEW_MINUTES = 5;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const VERIFY_TIMEOUT_MS = 60_000;
@@ -20,11 +21,11 @@ function jsonResponse(status, body) {
 }
 
 function parseDataUrl(dataUrl) {
-  const m = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+  const m = /^data:(?:image\/(?:png|jpeg|jpg|pjpeg|x-png|webp)|application\/octet-stream);base64,([A-Za-z0-9+/=\s]+)$/i.exec(
     String(dataUrl || '').trim()
   );
   if (!m) return null;
-  const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+  const buf = Buffer.from(m[1].replace(/\s+/g, ''), 'base64');
   if (!buf.length || buf.length > MAX_BYTES) return null;
   const isPng = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
   const isJpg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
@@ -58,6 +59,13 @@ function getIstParts(nowMs) {
     hour12: false,
   }).format(new Date(nowMs));
   return { today, time };
+}
+
+function getDaysDiff(receiptYmd, todayYmd) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(receiptYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(todayYmd)) return null;
+  const [ry, rm, rd] = receiptYmd.split('-').map(Number);
+  const [ty, tm, td] = todayYmd.split('-').map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(ry, rm - 1, rd)) / (24 * 60 * 60 * 1000));
 }
 
 function getAgeMinutes(dateYmd, timeHhMm, nowMs) {
@@ -118,7 +126,7 @@ export default async (req) => {
           { type: 'image', mime_type: parsed.mime, data: parsed.buf.toString('base64') },
           {
             type: 'text',
-            text: `Fast audit: genuine completed UPI receipt >= ₹${EXPECTED_AMOUNT_INR}? Current IST=${today} ${nowTime}. Expected QR payee: Name="${EXPECTED_PAYEE}", UPI="${EXPECTED_UPI || 'unknown'}". Return paymentDate YYYY-MM-DD and paymentTime 24h HH:MM.`,
+            text: `Fast audit: genuine completed UPI receipt >= ₹${EXPECTED_AMOUNT_INR}? Current IST=${today} ${nowTime}. Receipts up to 30 days (1 month) old are valid; reject future dates. Expected QR payee: Name="${EXPECTED_PAYEE}", UPI="${EXPECTED_UPI || 'unknown'}". Return paymentDate YYYY-MM-DD and paymentTime 24h HH:MM.`,
           },
         ],
         response_format: {
@@ -189,6 +197,7 @@ export default async (req) => {
     let reason = '';
     let verdict = 'rejected';
 
+    const daysDiff = detectedDate ? getDaysDiff(detectedDate, today) : null;
     if (!result.isPaymentReceipt) {
       reason = 'Yeh valid UPI payment receipt screenshot nahi hai.';
     } else if (result.looksEdited) {
@@ -201,16 +210,23 @@ export default async (req) => {
       reason = 'Screenshot me valid UTR / Transaction ID saaf nahi dikh raha hai.';
     } else if (!payeeOk) {
       reason = `Payment diye gaye QR payee (${EXPECTED_PAYEE}) par match nahi hua.`;
-    } else if (detectedDate !== today) {
-      reason = `Sirf aaj (${today}) ki payment receipt accept hogi.`;
-    } else if (ageMin === null || ageMin < -MAX_CLOCK_SKEW_MINUTES || ageMin > MAX_RECEIPT_AGE_MINUTES) {
-      reason = 'Sirf aaj aur 8 ghante ke andar ka payment screenshot upload karein.';
+    } else if (!detectedDate) {
+      verdict = 'review';
+      reason = `Screenshot me payment date clearly nahi dikh rahi hai (pichhle ${MAX_RECEIPT_AGE_DAYS} din ke andar ki date zaroori hai).`;
+    } else if (daysDiff === null || daysDiff < 0) {
+      reason = `Screenshot ki date (${detectedDate}) future ki hai — valid receipt nahi hai.`;
+    } else if (daysDiff > MAX_RECEIPT_AGE_DAYS) {
+      reason = `Screenshot ki date (${detectedDate}) 1 mahine (${MAX_RECEIPT_AGE_DAYS} din) se purani hai. Pichhle 1 mahine ke andar ka payment screenshot upload karein.`;
+    } else if (ageMin !== null && ageMin < -MAX_CLOCK_SKEW_MINUTES) {
+      reason = `Screenshot ka time (${detectedTime}) future ka dikh raha hai — valid receipt nahi hai.`;
+    } else if (ageMin !== null && ageMin > MAX_RECEIPT_AGE_MINUTES) {
+      reason = `Screenshot 1 mahine (${MAX_RECEIPT_AGE_DAYS} din) se purana hai. Pichhle 1 mahine ke andar ka payment screenshot upload karein.`;
     } else if ((Number(result.confidence) || 0) < 0.85) {
       verdict = 'review';
       reason = 'Screenshot ki clarity kam hai — clear photo upload karein.';
     } else {
       verdict = 'verified';
-      reason = `Verified ₹${amountInr} payment today at ${detectedTime} (Ref: ${utr}).`;
+      reason = `Verified ₹${amountInr} payment on ${detectedDate}${detectedTime ? ` at ${detectedTime}` : ''} (Ref: ${utr}).`;
     }
 
     const approved = verdict === 'verified';
