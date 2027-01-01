@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
+import jpeg from 'jpeg-js';
+import jsQR from 'jsqr';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -34,6 +36,17 @@ const ADMIN_FILE = path.resolve(DATA_DIR, 'admin.json');
 const OWNER_FILE = path.resolve(DATA_DIR, 'owner.json');
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024; // 4 MB decoded
 
+const QR_IMAGE_REL_URL = '/assets/aistudio/WhatsApp_Image_2026-12-31_at_1.09.38_PM_b91ceccc.jpeg';
+const QR_IMAGE_PATH = path.resolve(
+  process.cwd(),
+  'public/assets/aistudio/WhatsApp_Image_2026-12-31_at_1.09.38_PM_b91ceccc.jpeg'
+);
+const MAX_RECEIPT_AGE_HOURS = 4;
+const MAX_RECEIPT_AGE_MINUTES = MAX_RECEIPT_AGE_HOURS * 60; // Strictly under 4 hours
+const MAX_CLOCK_SKEW_MINUTES = 5;
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const VERIFY_TIMEOUT_MS = 9500; // Strict 9.5s cap so verification always finishes within 10 seconds
+
 type PaymentStatus = 'pending' | 'approved' | 'rejected';
 
 interface PaymentVerificationResult {
@@ -46,8 +59,15 @@ interface PaymentVerificationResult {
   detectedUtr: string | null;
   detectedApp: string | null;
   detectedPayee: string | null;
+  detectedDate: string | null;
+  detectedTime: string | null;
+  detectedDateText: string | null;
+  receiptAgeMinutes: number | null;
+  dateValid: boolean;
+  payeeMatchesQr: boolean;
   looksEdited: boolean;
   duplicateUtr: boolean;
+  duplicateScreenshot: boolean;
   confidence: number;
   reason: string;
   checkedAt: number;
@@ -64,6 +84,7 @@ interface StoredPaymentRequest {
   screenshotFile?: string;
   screenshotMime?: string;
   screenshotName?: string;
+  screenshotSha256?: string;
   status: PaymentStatus;
   pollTokenHash: string;
   actionTokenHash: string;
@@ -493,14 +514,222 @@ function resolveAppBaseUrl(req: Request): string {
   return `${proto}://${host}`.replace(/\/+$/, '');
 }
 
+interface ExpectedQrPayee {
+  upiId: string;
+  payeeName: string;
+  rawDecoded: boolean;
+}
+
+let cachedQrPayee: { mtimeMs: number; payee: ExpectedQrPayee } | null = null;
+
+function getExpectedQrPayee(): ExpectedQrPayee {
+  let decodedUpi = '';
+  let decodedName = '';
+  let rawDecoded = false;
+
+  try {
+    if (fs.existsSync(QR_IMAGE_PATH)) {
+      const stat = fs.statSync(QR_IMAGE_PATH);
+      if (cachedQrPayee && cachedQrPayee.mtimeMs === stat.mtimeMs) {
+        return {
+          upiId: EXPECTED_PAYEE_UPI || cachedQrPayee.payee.upiId,
+          payeeName: cachedQrPayee.payee.payeeName,
+          rawDecoded: cachedQrPayee.payee.rawDecoded,
+        };
+      }
+      const buf = fs.readFileSync(QR_IMAGE_PATH);
+      const raw = jpeg.decode(buf, { useTArray: true });
+      const qr = jsQR(new Uint8ClampedArray(raw.data), raw.width, raw.height);
+      if (qr?.data) {
+        const parsedUrl = new URL(qr.data);
+        if (parsedUrl.protocol === 'upi:') {
+          decodedUpi = (parsedUrl.searchParams.get('pa') || '').trim().toLowerCase();
+          decodedName = (parsedUrl.searchParams.get('pn') || '').trim();
+          rawDecoded = Boolean(decodedUpi || decodedName);
+        }
+      }
+      cachedQrPayee = {
+        mtimeMs: stat.mtimeMs,
+        payee: { upiId: decodedUpi, payeeName: decodedName, rawDecoded },
+      };
+    }
+  } catch {
+    // Fallback to env-only if QR image is unreadable
+  }
+
+  return {
+    upiId: EXPECTED_PAYEE_UPI || decodedUpi,
+    payeeName: decodedName,
+    rawDecoded,
+  };
+}
+
+function getTodayIstDateStr(now = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(now));
+}
+
+function getNowIstTimeStr(now = Date.now()): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(now));
+}
+
+function getIstDaysDiff(receiptYmd: string, todayYmd: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(receiptYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(todayYmd)) {
+    return null;
+  }
+  const [ry, rm, rd] = receiptYmd.split('-').map(Number);
+  const [ty, tm, td] = todayYmd.split('-').map(Number);
+  const receiptMs = Date.UTC(ry, rm - 1, rd);
+  const todayMs = Date.UTC(ty, tm - 1, td);
+  if (!Number.isFinite(receiptMs) || !Number.isFinite(todayMs)) return null;
+  return Math.round((todayMs - receiptMs) / (24 * 60 * 60 * 1000));
+}
+
+function normalizeTimeHhMm(raw: string): string | null {
+  const s = raw.trim();
+  const m24 = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(s);
+  if (m24) {
+    return `${String(Number(m24[1])).padStart(2, '0')}:${m24[2]}`;
+  }
+  const m12 = /^([0]?\d|1[0-2]):([0-5]\d)(?::[0-5]\d)?\s*(am|pm)$/i.exec(s);
+  if (m12) {
+    let hr = Number(m12[1]) % 12;
+    if (m12[3].toLowerCase() === 'pm') hr += 12;
+    return `${String(hr).padStart(2, '0')}:${m12[2]}`;
+  }
+  return null;
+}
+
+function getIstReceiptAgeMinutes(dateYmd: string, timeHhMm: string, nowMs: number): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd) || !/^\d{2}:\d{2}$/.test(timeHhMm)) {
+    return null;
+  }
+  const [y, m, d] = dateYmd.split('-').map(Number);
+  const [hh, mm] = timeHhMm.split(':').map(Number);
+  const receiptUtcMs = Date.UTC(y, m - 1, d, hh, mm) - IST_OFFSET_MS;
+  if (!Number.isFinite(receiptUtcMs)) return null;
+  return Math.round((nowMs - receiptUtcMs) / 60000);
+}
+
+function formatAgeHindi(ageMinutes: number): string {
+  const hrs = Math.floor(ageMinutes / 60);
+  const mins = ageMinutes % 60;
+  if (hrs <= 0) return `${mins} min`;
+  if (mins === 0) return `${hrs} ghante`;
+  return `${hrs} ghante ${mins} min`;
+}
+
+function normalizeWords(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9@._\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function checkPayeeAgainstQr(opts: {
+  detectedPayeeName: string;
+  detectedPayeeUpi: string;
+  detectedPayeeRaw: string;
+  expected: ExpectedQrPayee;
+}): { matched: boolean; explicitMismatch: boolean; displayPayee: string | null } {
+  const combinedText = normalizeWords(
+    `${opts.detectedPayeeName} ${opts.detectedPayeeUpi} ${opts.detectedPayeeRaw}`
+  );
+  const cleanUpi = opts.detectedPayeeUpi.trim().toLowerCase().replace(/\s+/g, '');
+  const displayPayee =
+    [opts.detectedPayeeName.trim(), opts.detectedPayeeUpi.trim()].filter(Boolean).join(' • ') ||
+    opts.detectedPayeeRaw.trim() ||
+    null;
+
+  if (!opts.expected.upiId && !opts.expected.payeeName) {
+    return { matched: true, explicitMismatch: false, displayPayee };
+  }
+
+  // If the receipt clearly shows an unmasked UPI ID and it does not match the QR code's UPI ID -> explicit mismatch
+  const looksLikeFullUpi = /^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(cleanUpi) && !/[*x]{2,}/i.test(cleanUpi);
+  if (looksLikeFullUpi && opts.expected.upiId) {
+    if (cleanUpi === opts.expected.upiId) {
+      return { matched: true, explicitMismatch: false, displayPayee };
+    }
+    return { matched: false, explicitMismatch: true, displayPayee };
+  }
+
+  // Check if expected UPI ID appears verbatim anywhere in the recipient text
+  if (opts.expected.upiId && combinedText.includes(opts.expected.upiId)) {
+    return { matched: true, explicitMismatch: false, displayPayee };
+  }
+
+  // Check if every significant word of the QR Payee Name appears in the receipt's payee text
+  if (opts.expected.payeeName) {
+    const expectedTokens = normalizeWords(opts.expected.payeeName)
+      .split(' ')
+      .filter((t) => t.length >= 3);
+    if (expectedTokens.length > 0) {
+      const receiptWordSet = new Set(combinedText.split(' ').filter(Boolean));
+      const allMatched = expectedTokens.every(
+        (tok) => receiptWordSet.has(tok) || combinedText.includes(tok)
+      );
+      if (allMatched) {
+        return { matched: true, explicitMismatch: false, displayPayee };
+      }
+      // If a clearly different payee name is shown (at least 2 non-overlapping letters/words)
+      if (opts.detectedPayeeName.trim().length >= 3 && !expectedTokens.some((tok) => combinedText.includes(tok))) {
+        return { matched: false, explicitMismatch: true, displayPayee };
+      }
+    }
+  }
+
+  return { matched: false, explicitMismatch: false, displayPayee };
+}
+
 async function verifyPaymentScreenshot(opts: {
   buf: Buffer;
   mime: string;
+  screenshotSha256: string;
   expectedAmountInr: number;
   existingItems: StoredPaymentRequest[];
   excludeId?: string;
 }): Promise<PaymentVerificationResult> {
   const checkedAt = Date.now();
+  const duplicateScreenshot = opts.existingItems.some(
+    (p) =>
+      p.id !== opts.excludeId &&
+      p.status !== 'rejected' &&
+      p.screenshotSha256 &&
+      p.screenshotSha256 === opts.screenshotSha256
+  );
+
+  if (duplicateScreenshot) {
+    return {
+      checked: true,
+      verdict: 'rejected',
+      autoConfirmed: false,
+      isPaymentReceipt: true,
+      detectedStatus: 'unknown',
+      detectedAmountInr: null,
+      detectedUtr: null,
+      detectedApp: null,
+      detectedPayee: null,
+      detectedDate: null,
+      detectedTime: null,
+      detectedDateText: null,
+      receiptAgeMinutes: null,
+      dateValid: false,
+      payeeMatchesQr: false,
+      looksEdited: false,
+      duplicateUtr: false,
+      duplicateScreenshot: true,
+      confidence: 1,
+      reason: 'Yeh payment screenshot pehle hi upload ho chuka hai. Kripya naya ₹100 payment screenshot upload karein.',
+      checkedAt,
+    };
+  }
+
   if (!aiClient) {
     return {
       checked: false,
@@ -512,61 +741,100 @@ async function verifyPaymentScreenshot(opts: {
       detectedUtr: null,
       detectedApp: null,
       detectedPayee: null,
+      detectedDate: null,
+      detectedTime: null,
+      detectedDateText: null,
+      receiptAgeMinutes: null,
+      dateValid: false,
+      payeeMatchesQr: false,
       looksEdited: false,
       duplicateUtr: false,
+      duplicateScreenshot: false,
       confidence: 0,
       reason: 'Auto-verification service is not configured on this server.',
       checkedAt,
     };
   }
 
+  const expectedQr = getExpectedQrPayee();
+  const todayIst = getTodayIstDateStr(checkedAt);
+  const nowTimeIst = getNowIstTimeStr(checkedAt);
+
   try {
-    const interaction = await aiClient.interactions.create({
-      model: 'gemini-helium',
-      store: false,
-      system_instruction:
-        'You are a strict Indian UPI payment receipt auditor. Inspect the image carefully and report only what is clearly visible. Never guess missing digits or assume success. Set looksEdited=true if text alignment, fonts, colors, overlays, crops, or status badges appear altered or fabricated. Set isPaymentReceipt=false for QR screens, home screens, balance screens, chat screenshots, or unrelated photos.',
-      generation_config: { thinking_level: 'low' },
-      input: [
-        {
-          type: 'image',
-          mime_type: opts.mime,
-          data: opts.buf.toString('base64'),
-        },
-        {
-          type: 'text',
-          text: `Verify whether this image is a genuine, completed UPI payment receipt of at least ₹${opts.expectedAmountInr}. Extract exact paid amount in INR, payment status (success/pending/failed/unknown), UTR/UPI Ref/Transaction ID (digits/letters with no spaces), app name, recipient/payee text or UPI ID, whether anything looks edited/tampered, confidence (0 to 1), and a short one-sentence reason.`,
-        },
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            isPaymentReceipt: { type: 'boolean' },
-            paymentStatus: { type: 'string', enum: ['success', 'pending', 'failed', 'unknown'] },
-            amountInr: { type: ['number', 'null'] },
-            utr: { type: 'string' },
-            appName: { type: 'string' },
-            payee: { type: 'string' },
-            looksEdited: { type: 'boolean' },
-            confidence: { type: 'number' },
-            reason: { type: 'string' },
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const interactionPromise = aiClient.interactions.create(
+      {
+        model: 'gemini-helium',
+        store: false,
+        system_instruction:
+          'You are a fast, strict forensic auditor for Indian UPI payment receipts (PhonePe, GPay, Paytm, BHIM, bank UPI). Never guess digits, dates, or names. Set looksEdited=true if any text/font/color/overlay/alignment looks fake or edited. Set isPaymentReceipt=false for QR screens, home/balance screens, chats, or unrelated images.',
+        generation_config: { thinking_level: 'low' },
+        input: [
+          {
+            type: 'image',
+            mime_type: opts.mime,
+            data: opts.buf.toString('base64'),
           },
-          required: [
-            'isPaymentReceipt',
-            'paymentStatus',
-            'amountInr',
-            'utr',
-            'appName',
-            'payee',
-            'looksEdited',
-            'confidence',
-            'reason',
-          ],
+          {
+            type: 'text',
+            text: `Fast audit: genuine completed UPI receipt >= ₹${opts.expectedAmountInr}? Current IST=${todayIst} ${nowTimeIst}. Expected QR payee: Name="${expectedQr.payeeName || 'unknown'}", UPI="${expectedQr.upiId || 'unknown'}". Return paymentDate strictly YYYY-MM-DD and paymentTime strictly 24-hour HH:MM (empty string if unreadable). Keep tamperingSigns and reason under 12 words.`,
+          },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              isPaymentReceipt: { type: 'boolean' },
+              paymentStatus: { type: 'string', enum: ['success', 'pending', 'failed', 'unknown'] },
+              amountInr: { type: ['number', 'null'] },
+              utr: { type: 'string' },
+              appName: { type: 'string' },
+              payeeName: { type: 'string' },
+              payeeUpi: { type: 'string' },
+              payeeRawText: { type: 'string' },
+              paymentDate: { type: 'string' },
+              paymentTime: { type: 'string' },
+              paymentDateText: { type: 'string' },
+              looksEdited: { type: 'boolean' },
+              tamperingSigns: { type: 'string' },
+              confidence: { type: 'number' },
+              reason: { type: 'string' },
+            },
+            required: [
+              'isPaymentReceipt',
+              'paymentStatus',
+              'amountInr',
+              'utr',
+              'appName',
+              'payeeName',
+              'payeeUpi',
+              'payeeRawText',
+              'paymentDate',
+              'paymentTime',
+              'paymentDateText',
+              'looksEdited',
+              'tamperingSigns',
+              'confidence',
+              'reason',
+            ],
+          },
         },
       },
+      { signal: controller.signal }
+    );
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Verification timed out after 10 seconds'));
+      }, VERIFY_TIMEOUT_MS);
+    });
+
+    const interaction = await Promise.race([interactionPromise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
     });
 
     const rawText = (interaction.output_text || '').trim();
@@ -576,8 +844,14 @@ async function verifyPaymentScreenshot(opts: {
       amountInr?: number | null;
       utr?: string;
       appName?: string;
-      payee?: string;
+      payeeName?: string;
+      payeeUpi?: string;
+      payeeRawText?: string;
+      paymentDate?: string;
+      paymentTime?: string;
+      paymentDateText?: string;
       looksEdited?: boolean;
+      tamperingSigns?: string;
       confidence?: number;
       reason?: string;
     };
@@ -595,8 +869,15 @@ async function verifyPaymentScreenshot(opts: {
     const rawUtr = normalizeUtr(String(parsed.utr || ''));
     const detectedUtr = rawUtr && isValidUtr(rawUtr) ? rawUtr : null;
     const detectedApp = String(parsed.appName || '').trim().slice(0, 60) || null;
-    const detectedPayee = String(parsed.payee || '').trim().slice(0, 120) || null;
+    const payeeName = String(parsed.payeeName || '').trim().slice(0, 100);
+    const payeeUpi = String(parsed.payeeUpi || '').trim().slice(0, 100);
+    const payeeRawText = String(parsed.payeeRawText || '').trim().slice(0, 120);
+    const detectedDateRaw = String(parsed.paymentDate || '').trim();
+    const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw) ? detectedDateRaw : null;
+    const detectedTime = normalizeTimeHhMm(String(parsed.paymentTime || ''));
+    const detectedDateText = String(parsed.paymentDateText || '').trim().slice(0, 80) || null;
     const looksEdited = Boolean(parsed.looksEdited);
+    const tamperingSigns = String(parsed.tamperingSigns || '').trim().slice(0, 140);
     const confidence =
       typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
         ? Math.min(1, Math.max(0, parsed.confidence))
@@ -613,48 +894,93 @@ async function verifyPaymentScreenshot(opts: {
         )
     );
 
-    const payeeMismatch = Boolean(
-      EXPECTED_PAYEE_UPI &&
-        (!detectedPayee || !detectedPayee.toLowerCase().includes(EXPECTED_PAYEE_UPI))
-    );
+    const payeeCheck = checkPayeeAgainstQr({
+      detectedPayeeName: payeeName,
+      detectedPayeeUpi: payeeUpi,
+      detectedPayeeRaw: payeeRawText,
+      expected: expectedQr,
+    });
+    const detectedPayee = payeeCheck.displayPayee;
+    const dateDiffDays = detectedDate ? getIstDaysDiff(detectedDate, todayIst) : null;
+    const receiptAgeMinutes =
+      detectedDate && detectedTime
+        ? getIstReceiptAgeMinutes(detectedDate, detectedTime, checkedAt)
+        : null;
+    const isTodayIst = dateDiffDays === 0;
+    const isWithinFourHours =
+      receiptAgeMinutes !== null &&
+      receiptAgeMinutes >= -MAX_CLOCK_SKEW_MINUTES &&
+      receiptAgeMinutes <= MAX_RECEIPT_AGE_MINUTES;
+    const dateValid = isTodayIst && isWithinFourHours;
 
     const reasons: string[] = [];
     let verdict: PaymentVerificationResult['verdict'] = 'review';
 
     if (!isPaymentReceipt) {
       verdict = 'rejected';
-      reasons.push('Image is not a valid UPI payment receipt screenshot.');
+      reasons.push('Yeh valid UPI payment receipt screenshot nahi hai.');
     } else if (looksEdited) {
       verdict = 'rejected';
-      reasons.push('Screenshot shows possible editing or tampering.');
+      reasons.push(
+        `Yeh screenshot banawati/edited lag raha hai${tamperingSigns ? ` (${tamperingSigns})` : ''}.`
+      );
     } else if (detectedStatus === 'failed') {
       verdict = 'rejected';
-      reasons.push('Transaction status shows Failed.');
+      reasons.push('Payment status Failed dikh raha hai.');
     } else if (duplicateUtr) {
       verdict = 'rejected';
-      reasons.push(`UTR ${detectedUtr} was already used in an earlier request.`);
+      reasons.push(`UTR ${detectedUtr} pehle hi kisi request me use ho chuka hai.`);
     } else if (detectedAmountInr !== null && detectedAmountInr < opts.expectedAmountInr) {
       verdict = 'rejected';
-      reasons.push(`Paid amount ₹${detectedAmountInr} is less than required ₹${opts.expectedAmountInr}.`);
+      reasons.push(`Paid amount ₹${detectedAmountInr} kam hai (kam se kam ₹${opts.expectedAmountInr} chahiye).`);
+    } else if (payeeCheck.explicitMismatch) {
+      verdict = 'rejected';
+      reasons.push(
+        `Payment diye gaye QR code (${expectedQr.payeeName || expectedQr.upiId}) par nahi hua hai (receipt me: ${detectedPayee || 'alag account'}).`
+      );
+    } else if (dateDiffDays !== null && dateDiffDays < 0) {
+      verdict = 'rejected';
+      reasons.push(`Screenshot ki date (${detectedDate}) future ki hai — valid receipt nahi hai.`);
+    } else if (dateDiffDays !== null && dateDiffDays > 0) {
+      verdict = 'rejected';
+      reasons.push(
+        `Screenshot ki date (${detectedDate}) aaj (${todayIst}) ki nahi hai. Ek din ya usse purana screenshot accept nahi hoga.`
+      );
+    } else if (receiptAgeMinutes !== null && receiptAgeMinutes < -MAX_CLOCK_SKEW_MINUTES) {
+      verdict = 'rejected';
+      reasons.push(`Screenshot ka time (${detectedTime}) future ka dikh raha hai — valid receipt nahi hai.`);
+    } else if (receiptAgeMinutes !== null && receiptAgeMinutes > MAX_RECEIPT_AGE_MINUTES) {
+      verdict = 'rejected';
+      reasons.push(
+        `Screenshot ka payment time (${detectedTime}) ${MAX_RECEIPT_AGE_HOURS} ghante se purana hai (${formatAgeHindi(receiptAgeMinutes)} pehle). Sirf aaj aur ${MAX_RECEIPT_AGE_HOURS} ghante ke andar ka ₹${opts.expectedAmountInr} payment screenshot upload karein.`
+      );
     } else if (detectedStatus !== 'success') {
       verdict = 'review';
-      reasons.push(`Transaction status is "${detectedStatus}" (not yet completed).`);
+      reasons.push(`Transaction status "${detectedStatus}" hai (abhi complete nahi hua).`);
     } else if (detectedAmountInr === null) {
       verdict = 'review';
-      reasons.push('Could not clearly read the payment amount.');
+      reasons.push('Screenshot me payment amount clearly nahi dikh raha hai.');
     } else if (!detectedUtr) {
       verdict = 'review';
-      reasons.push('Could not clearly read a valid UTR / Transaction ID.');
-    } else if (payeeMismatch) {
+      reasons.push('Screenshot me valid UTR / Transaction ID clearly nahi dikh raha hai.');
+    } else if (!payeeCheck.matched) {
       verdict = 'review';
-      reasons.push(`Recipient did not clearly match expected UPI ID (${EXPECTED_PAYEE_UPI}).`);
+      reasons.push(
+        `Recipient diye gaye QR code (${expectedQr.payeeName || expectedQr.upiId}) se clearly match nahi hua.`
+      );
+    } else if (!detectedDate) {
+      verdict = 'review';
+      reasons.push('Screenshot me aaj ki payment date clearly nahi dikh rahi hai.');
+    } else if (!detectedTime) {
+      verdict = 'review';
+      reasons.push('Screenshot me payment time clearly nahi dikh raha hai (4 ghante ke andar ka time zaroori hai).');
     } else if (confidence < 0.85) {
       verdict = 'review';
-      reasons.push('Screenshot clarity or verification confidence is below auto-confirm threshold.');
+      reasons.push('Screenshot ki clarity ya verification confidence kam hai — manual check zaroori hai.');
     } else {
       verdict = 'verified';
       reasons.push(
-        `Verified ₹${detectedAmountInr} successful payment${detectedApp ? ` via ${detectedApp}` : ''} (Ref: ${detectedUtr}).`
+        `Verified ₹${detectedAmountInr} payment to ${expectedQr.payeeName || 'Owner QR'} today at ${detectedTime}${detectedApp ? ` via ${detectedApp}` : ''} (Ref: ${detectedUtr}).`
       );
     }
 
@@ -671,8 +997,15 @@ async function verifyPaymentScreenshot(opts: {
       detectedUtr,
       detectedApp,
       detectedPayee,
+      detectedDate,
+      detectedTime,
+      detectedDateText,
+      receiptAgeMinutes,
+      dateValid,
+      payeeMatchesQr: payeeCheck.matched,
       looksEdited,
       duplicateUtr,
+      duplicateScreenshot: false,
       confidence,
       reason,
       checkedAt,
@@ -689,8 +1022,15 @@ async function verifyPaymentScreenshot(opts: {
       detectedUtr: null,
       detectedApp: null,
       detectedPayee: null,
+      detectedDate: null,
+      detectedTime: null,
+      detectedDateText: null,
+      receiptAgeMinutes: null,
+      dateValid: false,
+      payeeMatchesQr: false,
       looksEdited: false,
       duplicateUtr: false,
+      duplicateScreenshot: false,
       confidence: 0,
       reason: `Auto-check unavailable (${msg.slice(0, 100)}). Manual review needed.`,
       checkedAt,
@@ -723,8 +1063,10 @@ function renderVerificationSummaryHtml(v?: PaymentVerificationResult): string {
   const bits: string[] = [];
   if (v.detectedAmountInr !== null) bits.push(`Amount: ₹${v.detectedAmountInr}`);
   if (v.detectedStatus !== 'unknown') bits.push(`Status: ${v.detectedStatus.toUpperCase()}`);
+  if (v.detectedDate) bits.push(`Date: ${v.detectedDate}${v.detectedTime ? ` ${v.detectedTime}` : ''}`);
   if (v.detectedUtr) bits.push(`UTR: ${v.detectedUtr}`);
   if (v.detectedApp) bits.push(`App: ${v.detectedApp}`);
+  bits.push(`QR Match: ${v.payeeMatchesQr ? 'YES' : 'NO'}`);
   return `<div style="margin-top:14px;padding:10px 12px;background:${bg};border:1px solid ${border};border-radius:6px;font-size:12px;color:#f8fafc;line-height:1.45;">
     <div style="font-weight:700;margin-bottom:3px;">${escapeHtml(label)}</div>
     <div>${escapeHtml(v.reason)}</div>
@@ -1089,6 +1431,7 @@ async function startServer() {
       let screenshotFile: string | undefined;
       let screenshotMime: string | undefined;
       let screenshotName: string | undefined;
+      let screenshotSha256: string | undefined;
       if (parsedImg) {
         ensureScreenshotsDir();
         const fileName = `${requestId}.${parsedImg.ext}`;
@@ -1097,9 +1440,11 @@ async function startServer() {
           res.status(500).json({ error: 'Could not save screenshot.' });
           return;
         }
+        // Always save uploaded screenshot internally (protected inside data/screenshots/)
         fs.writeFileSync(fullPath, parsedImg.buf);
         screenshotFile = fileName;
         screenshotMime = parsedImg.mime;
+        screenshotSha256 = crypto.createHash('sha256').update(parsedImg.buf).digest('hex');
         const safeBase =
           rawScreenshotName
             .replace(/\.[a-z0-9]+$/i, '')
@@ -1108,12 +1453,13 @@ async function startServer() {
         screenshotName = `${safeBase}.${parsedImg.ext}`;
       }
 
-      // Run strict automatic screenshot verification before saving & emailing
+      // Run strict forensic verification (authenticity, QR payee, IST date, amount, duplicate hash & UTR)
       let verification: PaymentVerificationResult | undefined;
-      if (parsedImg) {
+      if (parsedImg && screenshotSha256) {
         verification = await verifyPaymentScreenshot({
           buf: parsedImg.buf,
           mime: parsedImg.mime,
+          screenshotSha256,
           expectedAmountInr: PAYMENT_AMOUNT_INR,
           existingItems: initialItems,
         });
@@ -1132,12 +1478,14 @@ async function startServer() {
           verdict: 'rejected',
           autoConfirmed: false,
           duplicateUtr: true,
-          reason: `UTR ${verifiedUtr} was already used in an earlier request.`,
+          reason: `UTR ${verifiedUtr} pehle hi kisi request me use ho chuka hai.`,
         };
       }
 
       const autoApproved = Boolean(verification?.autoConfirmed && verification.verdict === 'verified');
-      const decidedAt = autoApproved ? Date.now() : undefined;
+      const autoRejected = Boolean(verification && verification.verdict === 'rejected');
+      const submitTime = Date.now();
+      const decidedAt = autoApproved || autoRejected ? submitTime : undefined;
       const expiresAt = autoApproved && decidedAt ? decidedAt + PAYMENT_VALIDITY_MS : undefined;
 
       const newItem: StoredPaymentRequest = {
@@ -1151,27 +1499,23 @@ async function startServer() {
         screenshotFile,
         screenshotMime,
         screenshotName,
-        status: autoApproved ? 'approved' : 'pending',
+        screenshotSha256,
+        status: autoApproved ? 'approved' : autoRejected ? 'rejected' : 'pending',
         pollTokenHash: hashTokenPlain(pollToken),
         actionTokenHash: hashTokenPlain(actionToken),
         emailSent: false,
-        createdAt: Date.now(),
+        createdAt: submitTime,
         decidedAt,
         expiresAt,
-        decidedBy: autoApproved ? 'auto-verify' : undefined,
+        decidedBy: autoApproved || autoRejected ? 'auto-verify' : undefined,
         verification,
       };
-
-      const baseUrl = resolveAppBaseUrl(req);
-      const mailResult = await sendPaymentEmail(newItem, actionToken, baseUrl);
-      newItem.emailSent = mailResult.sent;
-      if (!mailResult.sent && mailResult.error) {
-        newItem.emailError = mailResult.error;
-      }
 
       const finalItems = readPayments();
       finalItems.push(newItem);
       writePayments(finalItems);
+
+      const smtpReady = isSmtpConfigured();
 
       res.status(201).json({
         requestId: newItem.id,
@@ -1188,10 +1532,31 @@ async function startServer() {
         expiresAt: newItem.expiresAt ?? null,
         daysRemaining: getDaysRemaining(newItem.expiresAt ?? null),
         validityDays: PAYMENT_VALIDITY_DAYS,
-        emailSent: newItem.emailSent,
-        smtpConfigured: isSmtpConfigured(),
+        emailSent: smtpReady && !autoRejected,
+        smtpConfigured: smtpReady,
         verification: newItem.verification ?? null,
       });
+
+      // Send notification email in the background so user verification finishes well within 10 seconds
+      if (!autoRejected && smtpReady) {
+        const baseUrl = resolveAppBaseUrl(req);
+        const itemSnapshot = { ...newItem };
+        void sendPaymentEmail(itemSnapshot, actionToken, baseUrl)
+          .then((mailResult) => {
+            const current = readPayments();
+            const idx = current.findIndex((p) => p.id === itemSnapshot.id);
+            if (idx === -1) return;
+            current[idx] = {
+              ...current[idx],
+              emailSent: mailResult.sent,
+              ...(mailResult.error ? { emailError: mailResult.error } : {}),
+            };
+            writePayments(current);
+          })
+          .catch(() => {
+            // Non-blocking background notification
+          });
+      }
     }
   );
 
@@ -1200,12 +1565,16 @@ async function startServer() {
 
   // Public health check & safe config summary (no secrets)
   app.get('/api/payments/config', (_req, res) => {
+    const qrPayee = getExpectedQrPayee();
     res.json({
       amountInr: PAYMENT_AMOUNT_INR,
       validityDays: PAYMENT_VALIDITY_DAYS,
       notifyEmail: ADMIN_NOTIFY_EMAIL,
       smtpConfigured: isSmtpConfigured(),
-      qrImageUrl: '/assets/aistudio/WhatsApp_Image_2026-12-31_at_1.09.38_PM_b91ceccc.jpeg',
+      qrImageUrl: QR_IMAGE_REL_URL,
+      qrPayeeName: qrPayee.payeeName || null,
+      maxReceiptAgeHours: MAX_RECEIPT_AGE_HOURS,
+      todayOnly: true,
     });
   });
 
@@ -1751,9 +2120,12 @@ async function startServer() {
       return;
     }
     const buf = fs.readFileSync(fullPath);
+    const screenshotSha256 =
+      target.screenshotSha256 || crypto.createHash('sha256').update(buf).digest('hex');
     const verification = await verifyPaymentScreenshot({
       buf,
       mime: target.screenshotMime || 'image/jpeg',
+      screenshotSha256,
       expectedAmountInr: target.amountInr || PAYMENT_AMOUNT_INR,
       existingItems: items,
       excludeId: target.id,
@@ -1821,10 +2193,13 @@ async function startServer() {
       if (!fullPath || !fs.existsSync(fullPath)) continue;
       checked++;
       const buf = fs.readFileSync(fullPath);
+      const screenshotSha256 =
+        target.screenshotSha256 || crypto.createHash('sha256').update(buf).digest('hex');
       const latestBefore = readPayments();
       const verification = await verifyPaymentScreenshot({
         buf,
         mime: target.screenshotMime || 'image/jpeg',
+        screenshotSha256,
         expectedAmountInr: target.amountInr || PAYMENT_AMOUNT_INR,
         existingItems: latestBefore,
         excludeId: target.id,

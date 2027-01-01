@@ -39,8 +39,15 @@ export interface AdminPaymentItem {
     detectedUtr: string | null;
     detectedApp: string | null;
     detectedPayee: string | null;
+    detectedDate?: string | null;
+    detectedTime?: string | null;
+    detectedDateText?: string | null;
+    receiptAgeMinutes?: number | null;
+    dateValid?: boolean;
+    payeeMatchesQr?: boolean;
     looksEdited: boolean;
     duplicateUtr: boolean;
+    duplicateScreenshot?: boolean;
     confidence: number;
     reason: string;
     checkedAt: number;
@@ -735,6 +742,29 @@ export const AdminPaymentsModal: React.FC<AdminPaymentsModalProps> = ({
                                   : 'Review:'}
                             </strong>{' '}
                             {item.verification.reason}
+                            <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[9.5px] opacity-90">
+                              <span>
+                                Date/Time: {item.verification.detectedDate || 'Unreadable'}
+                                {item.verification.detectedTime ? ` ${item.verification.detectedTime}` : ''}{' '}
+                                {item.verification.dateValid ? '✓' : '✗'}
+                              </span>
+                              <span>•</span>
+                              <span>
+                                QR Payee: {item.verification.payeeMatchesQr ? 'Matched ✓' : 'Not matched ✗'}
+                              </span>
+                              {item.verification.looksEdited && (
+                                <>
+                                  <span>•</span>
+                                  <span>Edited/Fake Flag</span>
+                                </>
+                              )}
+                              {item.verification.duplicateScreenshot && (
+                                <>
+                                  <span>•</span>
+                                  <span>Duplicate Photo</span>
+                                </>
+                              )}
+                            </div>
                           </div>
                         )}
                         <div className="mt-1 text-[10px] text-[#64748B] flex flex-wrap items-center gap-x-2">

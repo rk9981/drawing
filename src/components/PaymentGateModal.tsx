@@ -111,9 +111,9 @@ async function readAndOptimizeScreenshot(
     el.src = rawDataUrl;
   });
 
-  const maxDim = 1600;
+  const maxDim = 1200;
   const needsResize = img.width > maxDim || img.height > maxDim;
-  if (!needsResize && file.size <= 1.8 * 1024 * 1024) {
+  if (!needsResize && file.size <= 400 * 1024) {
     return { dataUrl: rawDataUrl, approxBytes: file.size, name: file.name || 'payment_screenshot.png' };
   }
 
@@ -131,7 +131,7 @@ async function readAndOptimizeScreenshot(
   ctx.fillRect(0, 0, targetW, targetH);
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  let quality = 0.86;
+  let quality = 0.82;
   let optimized = canvas.toDataURL('image/jpeg', quality);
   let approxBytes = Math.round((optimized.length * 3) / 4);
   while (approxBytes > MAX_CLIENT_BYTES && quality > 0.45) {
@@ -170,10 +170,23 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
 
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [verifySecondsLeft, setVerifySecondsLeft] = useState(10);
   const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState<PendingSession | null>(null);
   const approvedTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!submitting) {
+      setVerifySecondsLeft(10);
+      return;
+    }
+    setVerifySecondsLeft(10);
+    const id = window.setInterval(() => {
+      setVerifySecondsLeft((prev) => (prev > 1 ? prev - 1 : 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [submitting]);
 
   // Load config & restore active pending verification session for this email
   useEffect(() => {
@@ -350,10 +363,13 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
     }
 
     setSubmitting(true);
+    const controller = new AbortController();
+    const abortTimer = window.setTimeout(() => controller.abort(), 12000);
     try {
       const res = await fetch('/api/payments/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           userId: user.id,
           userName: user.name,
@@ -372,6 +388,18 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
         return;
       }
 
+      if (data?.status === 'rejected') {
+        savePendingSession(user.email, null);
+        setPending(null);
+        setError(
+          data?.verification?.reason
+            ? String(data.verification.reason)
+            : 'Uploaded screenshot verify nahi ho saka. Kripya sahi aur clear ₹100 payment receipt upload karein.'
+        );
+        setStep('rejected');
+        return;
+      }
+
       const nextPending: PendingSession = {
         requestId: String(data.requestId),
         pollToken: String(data.pollToken),
@@ -387,9 +415,14 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
       setPending(nextPending);
       savePendingSession(user.email, nextPending);
       setStep('pending');
-    } catch {
-      setError('Network error while uploading screenshot. Please check your connection and try again.');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Verification me 10 second se zyada samay laga. Kripya screenshot dobara submit karein.');
+      } else {
+        setError('Network error while uploading screenshot. Please check your connection and try again.');
+      }
     } finally {
+      window.clearTimeout(abortTimer);
       setSubmitting(false);
     }
   };
@@ -546,9 +579,7 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                   Upload ₹{amountInr} Payment Screenshot
                 </h3>
                 <p className="mt-1 text-[10.5px] text-[#94A3B8] leading-snug">
-                  PhonePe / GPay / Paytm payment receipt ka screenshot photo upload karein. Yeh photo seedha{' '}
-                  <strong className="text-[#CBD5E1]">{notifyEmail}</strong> par{' '}
-                  <strong className="text-[#4ADE80]">Confirm Payment</strong> button ke saath bheja jayega.
+                  Sirf <strong className="text-[#CBD5E1]">aaj ki date aur 4 ghante ke andar</strong> ka PhonePe / GPay / Paytm receipt upload karein jisme <strong className="text-[#CBD5E1]">₹{amountInr}, Date, Time, UTR aur QR payee</strong> saaf dikhe. 10 second me auto-verify hokar website open ho jayegi.
                 </p>
               </div>
 
@@ -649,19 +680,27 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
               <button
                 type="submit"
                 disabled={submitting || processingFile || !screenshotDataUrl}
-                className="w-full py-2.5 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-50 text-white text-[12.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                className="relative overflow-hidden w-full py-2.5 rounded-[2px] bg-[#0EA5E9] hover:bg-[#0284C7] disabled:opacity-75 text-white text-[12.5px] font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
-                {submitting ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Verifying Transaction Screenshot...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Send Screenshot for Confirmation</span>
-                  </>
+                {submitting && (
+                  <span
+                    className="pointer-events-none absolute inset-y-0 left-0 bg-[#38BDF8]/30 transition-all duration-1000 ease-linear"
+                    style={{ width: `${Math.min(100, (11 - verifySecondsLeft) * 10)}%` }}
+                  />
                 )}
+                <span className="relative inline-flex items-center gap-1.5">
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Verifying Screenshot... ({verifySecondsLeft}s)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Verify &amp; Open Website</span>
+                    </>
+                  )}
+                </span>
               </button>
             </form>
           )}
@@ -775,8 +814,9 @@ export const PaymentGateModal: React.FC<PaymentGateModalProps> = ({
                 <h3 className="text-[13.5px] font-semibold text-white">
                   Screenshot Could Not Be Verified
                 </h3>
-                <p className="mt-1 text-[11px] text-[#94A3B8] leading-snug">
-                  Aapka uploaded payment screenshot verify nahi ho saka. Kripya clear payment receipt screenshot dobara upload karein.
+                <p className="mt-1 text-[11px] text-[#FECACA] leading-snug">
+                  {error ||
+                    'Aapka uploaded payment screenshot verify nahi ho saka. Kripya asli, bina edit kiya hua, sahi QR code, aaj ki date aur 4 ghante ke andar ka ₹100 receipt screenshot dobara upload karein.'}
                 </p>
               </div>
               <button
