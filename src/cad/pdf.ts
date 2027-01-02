@@ -165,7 +165,29 @@ export function exportDocumentToPDF(
   pdf.text(new Date().toLocaleDateString(), col4 + 2.5, tbY + (paperSize === 'a3' ? 12.5 : 11.5));
 
   const outName = `${safeName}_${paperSize.toUpperCase()}.pdf`;
-  try {
+
+  const downloadViaBlob = () => {
+    const blob = pdf.output('blob');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    a.addEventListener('click', (ev) => ev.stopPropagation(), { once: true });
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors
+      }
+    }, 15000);
+  };
+
+  const downloadViaServer = () => {
     const dataUri = pdf.output('datauristring');
     const commaIdx = dataUri.indexOf(',');
     const pdfBase64 = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : '';
@@ -209,25 +231,33 @@ export function exportDocumentToPDF(
         // Ignore cleanup error
       }
     }, 3000);
-  } catch {
-    const blob = pdf.output('blob');
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = outName;
-    a.rel = 'noopener';
-    a.style.display = 'none';
-    a.addEventListener('click', (ev) => ev.stopPropagation(), { once: true });
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // Ignore revoke errors
-      }
-    }, 15000);
+  };
+
+  const inIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  if (!inIframe) {
+    // Direct browser tab (e.g. Netlify / custom domain / mobile): pure client-side Blob download always works
+    downloadViaBlob();
+  } else {
+    // Sandboxed iframe: check if Express /api/pdf/download exists; otherwise use client-side Blob download
+    fetch('/api/pdf/download', { method: 'HEAD', cache: 'no-store' })
+      .then((res) => {
+        if (res.status === 204 && res.headers.get('x-draftline-pdf') === '1') {
+          downloadViaServer();
+        } else {
+          downloadViaBlob();
+        }
+      })
+      .catch(() => {
+        downloadViaBlob();
+      });
   }
+
   return outName;
 }

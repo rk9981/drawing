@@ -1321,6 +1321,12 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Lightweight capability probe so static hosts (e.g. Netlify) fall back to pure client-side Blob download
+  app.head('/api/pdf/download', (_req: Request, res: Response) => {
+    res.setHeader('x-draftline-pdf', '1');
+    res.sendStatus(204);
+  });
+
   // Native HTTP attachment download for reliable 1-click PDF export inside iframes & browsers
   app.post(
     '/api/pdf/download',
